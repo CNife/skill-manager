@@ -1,28 +1,23 @@
-# no-mistakes gate configuration.
-# `commands`, `agent` and `test.instructions` are read from the trusted default
-# branch (origin/main).
+# no-mistakes 门禁配置（仓库级）。commands / test.instructions /
+# document.instructions / no_ci 只从默认分支（origin/main）读取，合进 main 才生效。
 
 commands:
-  prepare: "uv sync --locked --group dev"
-  lint: "uv run ruff check . && uv run ruff format --check ."
-  format: "uv run ruff format ."
-  # Targeted local validation. The suite is small and is the project's only
-  # executable surface; broad regression stays in GitHub CI.
-  test: "uv run pytest -q"
-
-document:
-  instructions: |
-    README.md is the English, user-facing product surface (install, CLI usage,
-    output contract, features). Keep it English and free of internal agent workflow.
-    docs/adr/ holds one Chinese ADR per resolved design decision: add a new numbered
-    ADR instead of rewriting an existing one.
-    GLOSSARY.md holds the Chinese domain vocabulary; a new domain term belongs there.
-    docs/agents/ describes agent workflow, not the product.
+  # 隔离运行的工作树只有被跟踪文件，.venv 需要自己装。
+  prepare: "uv sync --frozen"
+  # 与 .github/workflows/ci.yml 的检查一一对应。
+  lint: "uv run --frozen ruff check . && uv run --frozen ruff format --check ."
+  # 提交 agent 修复前的格式化命令。
+  format: "uv run --frozen ruff format ."
+  test: "uv run --frozen pytest -q"
 
 test:
   instructions: |
-    This is a CLI. Drive it as `uv run skill-manager ...` with XDG_CONFIG_HOME and
-    XDG_CACHE_HOME pointed at a temporary directory, the way tests/ does with
-    tmp_path. Never write into the developer's real ~/.config/skill-manager or
-    ~/.cache/skill-manager. Non-TTY stdout is a single compact JSON object; assert
-    on that envelope rather than on Rich-rendered terminal text.
+    pytest 配置了 30s 超时；测试通过 CLI/公共接口断言可观察行为，不联网。
+    临时 HOME/XDG 目录用 tmp_path 隔离；skill 源与安装副本路径都从环境变量或参数注入。
+    argv/路径归一化等契约以现有 tests/ 下的用例为准。
+
+document:
+  instructions: |
+    README.md 与 CLI 输出是英文对外面；AGENTS.md、CONTEXT.md 与 docs/ 是中文协作面。
+    CONTEXT.md 拥有领域模型；docs/adr/ 一篇已决设计一篇 ADR；docs/agents/ 描述 issue、triage 与 domain 工作流。
+    不新建文档面；缺什么先在现有归属文件里补齐。
