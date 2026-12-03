@@ -381,6 +381,16 @@ def _progress_done(progress: ProgressSink | None, text: str) -> None:
         progress.done(text)
 
 
+def _progress_begin(progress: ProgressSink | None, labels: list[str], actions: list[str]) -> None:
+    if progress is not None:
+        progress.begin(labels, actions)
+
+
+def _progress_emit(progress: ProgressSink | None, outcome: render.Outcome) -> None:
+    if progress is not None:
+        progress.emit(outcome)
+
+
 def run_sync(
     project_config: Path,
     global_config_path: Path,
@@ -394,10 +404,12 @@ def run_sync(
     """Orchestrate sync: pull (or clone) every declared source, link skills.
 
     Sync is the only command that updates already cached content: each repo is
-    pulled with ``--ff-only``; a missing cache is cloned instead. Every
-    operation reports one ``progress.start`` / ``progress.done`` pair; the
-    permanent per-operation line is rendered from the returned ``SyncResult``
-    (the human track) or not at all (the JSON track passes ``None``).
+    pulled with ``--ff-only``; a missing cache is cloned instead. The result
+    columns are planned up front (``progress.begin``), then each finished
+    operation commits its permanent line immediately (``progress.emit``) while
+    a pull or clone keeps one counting live line below (``progress.start``).
+    Linking is a local symlink, too fast to announce: it emits its line only.
+    The JSON track passes ``None`` and receives nothing transient.
 
     ``url_resolver`` defaults to ``sources.repo_url`` (GitHub HTTPS); tests pass
     a ``file://`` resolver to use local repos as offline GitHub stand-ins.
@@ -411,34 +423,31 @@ def run_sync(
     global_cfg = config.load_global_config(global_config_path)
     if result is None:
         result = SyncResult()
+    _progress_begin(
+        progress,
+        labels=[*repos, *(skill.name for skill in proj.skills)],
+        actions=[*render.SOURCE_ACTION_WORDS.values(), *render.LINK_ACTION_WORDS.values()],
+    )
     for repo in repos:
         if (cache_root / repo).is_dir():
             _progress_start(progress, f"pulling {repo}...")
             old, new = sources.pull_source(repo, global_cfg, cache_root)
             if old != new:
-                result.sources.append(
-                    SourceEnsured(repo=repo, commit=new, action="updated", old_commit=old)
-                )
-                _progress_done(progress, f"pulled {repo} ({old[:8]} → {new[:8]})")
+                ensured = SourceEnsured(repo=repo, commit=new, action="updated", old_commit=old)
             else:
-                result.sources.append(SourceEnsured(repo=repo, commit=new, action="up_to_date"))
-                _progress_done(progress, f"up-to-date {repo} ({new[:8]})")
+                ensured = SourceEnsured(repo=repo, commit=new, action="up_to_date")
         else:
             _progress_start(progress, f"cloning {repo}...")
             head = sources.clone_source(repo, global_cfg, cache_root, url=resolver(repo))
-            result.sources.append(SourceEnsured(repo=repo, commit=head, action="cloned"))
-            _progress_done(progress, f"cloned {repo} ({head[:8]})")
+            ensured = SourceEnsured(repo=repo, commit=head, action="cloned")
+        result.sources.append(ensured)
+        _progress_emit(progress, render.source_outcome(ensured))
     config.save_global_config(global_config_path, global_cfg)
     for skill in proj.skills:
-        _progress_start(progress, f"linking {skill.name}...")
         link_result = links.ensure_link(skill, cache_root, skills_dir)
-        result.links.append(
-            LinkDone(name=skill.name, action=link_result.action, target=link_result.target)
-        )
-        _progress_done(
-            progress,
-            f"{link_result.action} {skill.name} -> {render.display_path(link_result.target)}",
-        )
+        link_done = LinkDone(name=skill.name, action=link_result.action, target=link_result.target)
+        result.links.append(link_done)
+        _progress_emit(progress, render.link_outcome(link_done))
     return result
 
 
@@ -2028,28 +2037,29 @@ def run_board(
 @app.command()
 def sync(ctx: typer.Context) -> None:
     """Sync declared skills into the scope's .agents/skills/ dir."""
-    partial = SyncResult()
     console: Console | None = None
+    progress: render.Progress | None = None
     try:
         console = _human_console(ctx)
+        progress = None if console is None else render.Progress(console)
         decl_path, skills_dir = _scope_paths(ctx)
         result = run_sync(
             decl_path,
             paths.config_file(),
             paths.repos_cache_dir(),
             skills_dir,
-            result=partial,
-            progress=None if console is None else render.Progress(console),
+            progress=progress,
         )
         if console is None:
             _success(ctx, result.to_data())
             return
-        render.render_sync(console, result)
+        if not result.sources and not result.links:
+            render.render_note(console, "Nothing to sync.")
     except (ConfigError, SourceError, LinkError, NotFoundError, UsageError) as e:
-        # A sync that dies half way still reports what it finished: the human
-        # track keeps the result lines for operations already done.
-        if console is not None and (partial.sources or partial.links):
-            render.render_sync(console, partial)
+        # Finished operations already left their lines; only the live line must
+        # go before the error reaches stderr.
+        if progress is not None:
+            progress.done()
         _handle_command_error(ctx, e)
 
 
@@ -2281,6 +2291,7 @@ def source_update(
     repo: Annotated[str | None, typer.Argument(help="Repo to update (default: all)")] = None,
 ) -> None:
     """Update source repository(ies) to latest (pull --ff-only)."""
+    progress: render.Progress | None = None
     try:
         console = _human_console(ctx)
         progress = None if console is None else render.Progress(console)
@@ -2294,30 +2305,35 @@ def source_update(
             repos = sorted(global_cfg.sources)
 
         result = SourceUpdateResult()
+        _progress_begin(
+            progress,
+            labels=repos,
+            actions=list(render.SOURCE_ACTION_WORDS.values()),
+        )
         for r in repos:
             if (cache_root / r).is_dir():
                 _progress_start(progress, f"pulling {r}...")
                 old, new = sources.pull_source(r, global_cfg, cache_root)
                 if old != new:
-                    result.updates.append(
-                        SourceEnsured(repo=r, commit=new, action="updated", old_commit=old)
-                    )
-                    _progress_done(progress, f"pulled {r} ({old[:8]} → {new[:8]})")
+                    ensured = SourceEnsured(repo=r, commit=new, action="updated", old_commit=old)
                 else:
-                    result.updates.append(SourceEnsured(repo=r, commit=new, action="up_to_date"))
-                    _progress_done(progress, f"up-to-date {r} ({new[:8]})")
+                    ensured = SourceEnsured(repo=r, commit=new, action="up_to_date")
             else:
                 _progress_start(progress, f"cloning {r}...")
                 head = sources.clone_source(r, global_cfg, cache_root)
-                result.updates.append(SourceEnsured(repo=r, commit=head, action="cloned"))
-                _progress_done(progress, f"cloned {r} ({head[:8]})")
+                ensured = SourceEnsured(repo=r, commit=head, action="cloned")
+            result.updates.append(ensured)
+            _progress_emit(progress, render.source_outcome(ensured))
             config.save_global_config(paths.config_file(), global_cfg)
 
         if console is None:
             _success(ctx, result.to_data())
             return
-        render.render_source_update(console, result)
+        if not result.updates:
+            render.render_note(console, "No sources registered (use 'source add' first)")
     except (ConfigError, SourceError, LinkError, NotFoundError, UsageError) as e:
+        if progress is not None:
+            progress.done()
         _handle_command_error(ctx, e)
 
 

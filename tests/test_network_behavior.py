@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from skill_manager import paths
 from skill_manager.cli import app, run_enable, run_sync
 from skill_manager.config import GlobalConfig, load_skill_declarations, save_global_config
+from skill_manager.render import Outcome
 from skill_manager.sources import clone_source
 
 runner = CliRunner()
@@ -34,13 +35,19 @@ def _parse_json(result) -> dict:
 
 class _RecordingProgress:
     def __init__(self) -> None:
-        self.events: list[tuple[str, str]] = []
+        self.events: list[tuple[str, object]] = []
+
+    def begin(self, labels: list[str], actions: list[str]) -> None:
+        self.events.append(("begin", (list(labels), list(actions))))
 
     def start(self, text: str) -> None:
         self.events.append(("start", text))
 
     def done(self, text: str) -> None:
         self.events.append(("done", text))
+
+    def emit(self, outcome: object) -> None:
+        self.events.append(("emit", outcome))
 
 
 def _seed_cached(
@@ -297,7 +304,7 @@ def test_source_update_pulled_reports_old_new(
 def test_run_sync_progress_sink_reports_actions(
     tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch, git
 ) -> None:
-    """run_sync pairs progress events in order and returns each operation action."""
+    """run_sync streams one permanent outcome per operation, links included."""
     upstream, _cache_repo, head = _seed_cached(tmp_path, make_source_repo)
     project = tmp_path / "proj"
     project.mkdir()
@@ -312,16 +319,18 @@ def test_run_sync_progress_sink_reports_actions(
         project / ".agents" / "skills",
         progress=first_progress,
     )
-    assert [kind for kind, _text in first_progress.events] == [
+    assert [kind for kind, _payload in first_progress.events] == [
+        "begin",
         "start",
-        "done",
-        "start",
-        "done",
+        "emit",
+        "emit",
     ]
-    assert first_progress.events[0] == ("start", "pulling tw93/Waza...")
-    assert first_progress.events[1] == ("done", f"up-to-date tw93/Waza ({head[:8]})")
-    assert first_progress.events[2] == ("start", "linking read...")
-    assert first_progress.events[3][1].startswith("created read -> ")
+    assert first_progress.events[0][1][0] == ["tw93/Waza", "read"]
+    assert first_progress.events[1] == ("start", "pulling tw93/Waza...")
+    assert first_progress.events[2] == ("emit", Outcome("tw93/Waza", "up-to-date", head[:8]))
+    link = first_progress.events[3][1]
+    assert (link.label, link.action) == ("read", "linked")
+    assert link.detail.endswith("tw93/Waza/skills/read")
     assert [source.action for source in first.sources] == ["up_to_date"]
     assert [link.action for link in first.links] == ["created"]
 
@@ -334,19 +343,19 @@ def test_run_sync_progress_sink_reports_actions(
         project / ".agents" / "skills",
         progress=updated_progress,
     )
-    assert [kind for kind, _text in updated_progress.events] == [
+    assert [kind for kind, _payload in updated_progress.events] == [
+        "begin",
         "start",
-        "done",
-        "start",
-        "done",
+        "emit",
+        "emit",
     ]
-    assert updated_progress.events[0] == ("start", "pulling tw93/Waza...")
-    assert updated_progress.events[1] == (
-        "done",
-        f"pulled tw93/Waza ({head[:8]} → {new[:8]})",
+    assert updated_progress.events[1] == ("start", "pulling tw93/Waza...")
+    assert updated_progress.events[2] == (
+        "emit",
+        Outcome("tw93/Waza", "updated", f"{head[:8]} → {new[:8]}"),
     )
-    assert updated_progress.events[2] == ("start", "linking read...")
-    assert updated_progress.events[3][1].startswith("exists read -> ")
+    link = updated_progress.events[3][1]
+    assert (link.label, link.action) == ("read", "already linked")
     assert [source.action for source in updated.sources] == ["updated"]
     assert [link.action for link in updated.links] == ["exists"]
 

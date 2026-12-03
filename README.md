@@ -82,7 +82,7 @@ Skills
 - `global` carries a cross-scope mark: `⊕` = also enabled globally from the *same* source, `⚠` = enabled globally from a *different* source (a conflict to resolve). Whichever mark appears is explained by the legend under the table
 - `repo` and `path` sit on the right: the low-value long fields never push the important ones off screen, and a narrow terminal folds a long `path` rather than clipping it
 - Status words are colored by meaning (`linked` green, `broken` red, `external` / `unlinked` yellow); `NO_COLOR` keeps the table structure and drops the color
-- Long operations show one in-place progress line that leaves no residue; each operation ends as exactly one result line (`✓ repo action commit`, `✓ skill linked target`)
+- Long operations show one in-place progress line that leaves no residue; each operation prints its result line (`✓ repo action commit`, `✓ skill linked target`) the moment it finishes, so `sync` / `source update` stream results top to bottom under one bottom-line counter (`[2/7] pulling owner/repo...`) and never reprint the block at the end
 - Paths in `enable` / `disable` / `sync` output are shown relative to the current directory when possible (`.agents/skills/read`), else `~`-abbreviated (`~/.skill-manager.json`), else absolute
 - `doctor` groups problems into one section per code, busiest code first, and states a fix once per section when every problem in it shares one; when fixes differ, each row keeps its own `fix` column
 
