@@ -457,7 +457,8 @@ def _sync_outcomes(result: SyncResult) -> list[Outcome]:
 
 
 def render_sync(console: Console, result: SyncResult) -> None:
-    """``sync``: one result line per operation, aligned as one block."""
+    """Sync results triggered by another command (enable/board): one result
+    line per operation, aligned as one block."""
     if not result.sources and not result.links:
         render_note(console, "Nothing to sync.")
         return
