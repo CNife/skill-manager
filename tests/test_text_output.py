@@ -29,6 +29,7 @@ from pathlib import Path
 import pytest
 from helpers import skill_md
 from rich.console import Console
+from rich.status import Status
 from rich.text import Text
 
 from skill_manager import paths, render
@@ -49,7 +50,6 @@ from skill_manager.results import (
     SourceEnsured,
     SourceListResult,
     SourceStatus,
-    SourceUpdateResult,
     SyncResult,
 )
 from skill_manager.sources import clone_source
@@ -187,17 +187,35 @@ class _PrintSpy(Console):
         super().print(*objects, **kwargs)
 
 
+class _StatusSpy(_PrintSpy):
+    """Print spy that also records the live-line text each ``status`` call receives."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.status_texts: list[str] = []
+
+    def status(self, status: Text | str, **kwargs) -> Status:
+        self.status_texts.append(str(status))
+        return super().status(status, **kwargs)
+
+
 class RecordingSink:
     """Duck-typed ProgressSink that records the event sequence it receives."""
 
     def __init__(self) -> None:
         self.events: list[tuple[str, str]] = []
 
+    def begin(self, labels: list[str], actions: list[str]) -> None:
+        self.events.append(("begin", ",".join(labels)))
+
     def start(self, text: str) -> None:
         self.events.append(("start", text))
 
     def done(self, text: str) -> None:
         self.events.append(("done", text))
+
+    def emit(self, outcome: Outcome) -> None:
+        self.events.append(("emit", f"{outcome.label} {outcome.action}"))
 
 
 def _list_result() -> ListResult:
@@ -306,6 +324,39 @@ def _run_piped(project: Path, args: list[str]) -> subprocess.CompletedProcess[st
         text=True,
         check=False,
     )
+
+
+def _terminal_lines(text: str) -> list[str]:
+    """Physical lines of a pty capture: ANSI dropped, in-place carriage returns split."""
+    return [
+        line.strip()
+        for line in ANSI.sub("", text).replace("\r\n", "\n").replace("\r", "\n").splitlines()
+        if line.strip()
+    ]
+
+
+def _seed_two_sources(tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Two cached repos, one declared skill each: four operations in one sync."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    global_cfg = GlobalConfig()
+    for repo, skill in (("first/repo", "first-read"), ("second/repo", "second-read")):
+        upstream = make_source_repo(repo, {f"skills/{skill}": skill_md(skill)})
+        clone_source(repo, global_cfg, paths.repos_cache_dir(), url=f"file://{upstream}")
+    save_global_config(paths.config_file(), global_cfg)
+    (project / ".skill-manager.json").write_text(
+        json.dumps(
+            {
+                "skills": [
+                    {"name": "first-read", "repo": "first/repo", "path": "skills/first-read"},
+                    {"name": "second-read", "repo": "second/repo", "path": "skills/second-read"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    return project
 
 
 # ── a. track decision ────────────────────────────────────────────────────────
@@ -659,23 +710,6 @@ def test_source_list_shows_head_cache_state_and_url() -> None:
     ]
 
 
-def test_source_update_reports_old_and_new_commit() -> None:
-    result = SourceUpdateResult(
-        updates=[
-            SourceEnsured(
-                repo="tw93/Waza", commit="beef0000", action="updated", old_commit="cafe0000"
-            )
-        ]
-    )
-    rendered = _render(render.render_source_update, result)
-    assert rendered.lines == ["  ✓  tw93/Waza  updated  cafe0000 → beef0000"]
-
-
-def test_source_update_empty_state() -> None:
-    rendered = _render(render.render_source_update, SourceUpdateResult(updates=[]))
-    assert rendered.lines == ["No sources registered (use 'source add' first)"]
-
-
 def test_source_action_line_reports_the_action() -> None:
     rendered = _render(
         lambda console, args: render.render_source_action(console, args[0], args[1], args[2]),
@@ -774,6 +808,55 @@ def test_progress_tolerates_repeated_start_and_bare_done() -> None:
     progress.done("cloned y")
 
 
+def test_progress_streams_each_result_as_one_aligned_line() -> None:
+    """``begin`` fixes the columns; every ``emit`` commits one line, once.
+
+    The labels and action words arrive before the first line is printed, so a
+    short label is padded even though the widest one has not been seen yet.
+    """
+    console = _StatusSpy(
+        file=io.StringIO(),
+        width=100,
+        height=40,
+        force_terminal=True,
+        _environ=_RENDER_ENVIRON(100),
+    )
+    progress = Progress(console)
+    progress.begin(["tw93/Waza", "read"], ["up-to-date", "already linked"])
+    progress.start("pulling tw93/Waza...")
+    progress.emit(Outcome("tw93/Waza", "up-to-date", "cafe0000"))
+    progress.start("pulling read...")
+    progress.emit(Outcome("read", "already linked", ".agents/skills/read"))
+    progress.done()
+    assert console.status_texts == [
+        "  [1/2] pulling tw93/Waza...",
+        "  [2/2] pulling read...",
+    ]
+    assert console.printed == [
+        "  ✓  tw93/Waza  up-to-date      cafe0000",
+        "  ✓  read       already linked  .agents/skills/read",
+    ]
+
+
+def test_progress_streams_result_lines_on_a_dumb_terminal() -> None:
+    """No live line, but the permanent lines still land — once, and without ANSI."""
+    stream = io.StringIO()
+    console = Console(
+        file=stream,
+        width=100,
+        height=40,
+        force_terminal=True,
+        _environ={"TERM": "dumb", "COLUMNS": "100", "LINES": "40"},
+    )
+    progress = Progress(console)
+    progress.begin(["tw93/Waza"], ["up-to-date"])
+    progress.start("pulling tw93/Waza...")
+    progress.emit(Outcome("tw93/Waza", "up-to-date", "cafe0000"))
+    progress.done()
+    assert ANSI.search(stream.getvalue()) is None
+    assert stream.getvalue().splitlines() == ["  ✓  tw93/Waza  up-to-date  cafe0000"]
+
+
 def test_run_enable_reports_one_start_done_pair_per_operation(
     tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -831,10 +914,79 @@ def test_sync_reports_finished_work_when_a_later_source_fails(
     run = run_in_pty(["sync"], cwd=project)
     assert run.exit_code == 1
     assert "Error:" in run.err
-    lines = [line.strip() for line in ANSI.sub("", run.text).replace("\r", "\n").splitlines()]
+    lines = _terminal_lines(run.text)
     finished = [line for line in lines if line.startswith("✓") and "first/repo" in line]
-    assert finished, run.text
+    assert len(finished) == 1, run.text
     assert "up-to-date" in finished[0]
+    assert not any(line.startswith("✓") and "second/repo" in line for line in lines), run.text
+
+
+def test_sync_streams_each_result_line_once_on_a_real_pty(
+    tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch, run_in_pty
+) -> None:
+    """Each finished source and link lands one permanent line, never reprinted."""
+    project = _seed_two_sources(tmp_path, make_source_repo, monkeypatch)
+    run = run_in_pty(["sync"], cwd=project)
+    assert run.exit_code == 0, run.err
+    lines = _terminal_lines(run.text)
+    for label in ("first/repo", "second/repo", "first-read", "second-read"):
+        hits = [line for line in lines if line.startswith("✓") and label in line]
+        assert len(hits) == 1, run.text
+    assert sum(line.startswith("✓") for line in lines) == 4, run.text
+    assert any("[1/4] pulling" in line for line in lines), run.text
+    assert any("[2/4] pulling" in line for line in lines), run.text
+
+
+def test_sync_streaming_keeps_the_plain_track_on_a_dumb_terminal(
+    tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch, run_in_pty
+) -> None:
+    """``TERM=dumb``: no live line and no ANSI, but every result line still lands."""
+    project = _seed_two_sources(tmp_path, make_source_repo, monkeypatch)
+    run = run_in_pty(["sync"], cwd=project, env={"TERM": "dumb"})
+    assert run.exit_code == 0, run.err
+    assert "\x1b[" not in run.text
+    lines = _terminal_lines(run.text)
+    assert sum(line.startswith("✓") for line in lines) == 4, run.text
+    assert not any("pulling" in line for line in lines), run.text
+
+
+def test_sync_streaming_drops_color_but_keeps_lines_under_no_color(
+    tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch, run_in_pty
+) -> None:
+    project = _seed_two_sources(tmp_path, make_source_repo, monkeypatch)
+    run = run_in_pty(["sync"], cwd=project, env={"NO_COLOR": "1"})
+    assert run.exit_code == 0, run.err
+    assert ANSI_COLOR.search(run.text) is None
+    lines = _terminal_lines(run.text)
+    for label in ("first/repo", "second/repo", "first-read", "second-read"):
+        hits = [line for line in lines if line.startswith("✓") and label in line]
+        assert len(hits) == 1, run.text
+
+
+def test_source_update_streams_one_line_per_repo(
+    tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch, run_in_pty
+) -> None:
+    """``source update`` uses the same streamed sink: one line per repo, counted."""
+    project = _seed_two_sources(tmp_path, make_source_repo, monkeypatch)
+    run = run_in_pty(["source", "update"], cwd=project)
+    assert run.exit_code == 0, run.err
+    lines = _terminal_lines(run.text)
+    assert sum(line.startswith("✓") for line in lines) == 2, run.text
+    for label in ("first/repo", "second/repo"):
+        hits = [line for line in lines if line.startswith("✓") and label in line]
+        assert len(hits) == 1, run.text
+    assert any("[1/2] pulling" in line for line in lines), run.text
+    assert any("[2/2] pulling" in line for line in lines), run.text
+
+
+def test_source_update_empty_state_on_a_real_pty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_in_pty
+) -> None:
+    project = tmp_path / "proj"
+    project.mkdir()
+    run = run_in_pty(["source", "update"], cwd=project)
+    assert run.exit_code == 0, run.err
+    assert _terminal_lines(run.text) == ["No sources registered (use 'source add' first)"]
 
 
 def test_human_track_renders_a_table_on_a_real_pty(
@@ -902,6 +1054,21 @@ def test_json_track_has_no_progress_lines(
     assert [link["action"] for link in payload["data"]["links"]] == ["created", "created"]
     for transient in ("pulling", "cloning", "linking", "\x1b["):
         assert transient not in completed.stdout
+
+
+def test_json_track_source_update_stays_one_compact_line(
+    tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The streamed human lines never leak into the JSON track's single object."""
+    project, _source = _seed_project(tmp_path, make_source_repo, monkeypatch)
+    completed = _run_piped(project, ["source", "update"])
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.count("\n") == 1
+    assert "pulling" not in completed.stdout and "\x1b[" not in completed.stdout
+    payload = json.loads(completed.stdout)
+    updates = payload["data"]["updates"]
+    assert [update["action"] for update in updates] == ["up_to_date"]
+    assert updates[0]["repo"] == "tw93/Waza"
 
 
 def test_metadata_commands_stay_click_native_on_both_tracks(

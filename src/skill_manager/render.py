@@ -18,6 +18,7 @@ inject a fixed-width console and assert the layout without a real terminal.
 from __future__ import annotations
 
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, TextIO
@@ -36,10 +37,10 @@ from skill_manager.results import (
     DoctorProblem,
     DoctorResult,
     EnableResult,
+    LinkDone,
     ListResult,
     SourceEnsured,
     SourceListResult,
-    SourceUpdateResult,
     SyncResult,
 )
 
@@ -98,7 +99,7 @@ def display_path(path: Path) -> str:
 
 
 class ProgressSink(Protocol):
-    """Two-event progress protocol for long-running runners.
+    """Progress protocol for long-running runners.
 
     ``start(text)`` announces an operation, ``done(text)`` reports it has
     finished. The human implementation shows ``start`` as one in-place live
@@ -106,27 +107,59 @@ class ProgressSink(Protocol):
     rendered from the returned domain object, never from this text. The JSON
     track passes ``None`` for the whole sink: nothing transient may reach a
     machine reader.
+
+    ``begin`` and ``emit`` are the streaming half: ``begin`` fixes the result
+    columns before the first line is printed, and ``emit`` commits one
+    permanent result line above the live line as soon as its operation ends.
+    A sink that only ever sees ``start`` / ``done`` ignores them.
     """
+
+    def begin(self, labels: Sequence[str], actions: Sequence[str]) -> None: ...
 
     def start(self, text: str) -> None: ...
 
     def done(self, text: str) -> None: ...
 
+    def emit(self, outcome: Outcome) -> None: ...
+
 
 class Progress:
-    """Human progress sink: one in-place live line, no residue."""
+    """Human progress sink: one in-place counting line, permanent result lines.
+
+    ``begin`` is called once before a streaming run, with every label and every
+    action word that run may produce. The result columns are measured from that
+    plan — a column width can no longer be computed once the first line has
+    reached the terminal — and each ``emit`` then prints its outcome in place,
+    above the live line, instead of deferring the whole block to the end.
+    """
 
     def __init__(self, console: Console) -> None:
         self._console = console
         self._status: Status | None = None
+        self._counted = 0
+        self._total = 0
+        self._label_width = 0
+        self._action_width = 0
+
+    def begin(self, labels: Sequence[str], actions: Sequence[str]) -> None:
+        self._counted = 0
+        self._total = len(labels)
+        self._label_width = max((cell_len(label) for label in labels), default=0)
+        self._action_width = max((cell_len(action) for action in actions), default=0)
 
     def start(self, text: str) -> None:
         self._stop()
-        self._status = self._console.status(Text(f"  {text}", style="cyan"), spinner="dots")
+        counted = f"[{self._counted + 1}/{self._total}] {text}" if self._total else text
+        self._status = self._console.status(Text(f"  {counted}", style="cyan"), spinner="dots")
         self._status.start()
 
-    def done(self, text: str) -> None:
+    def done(self, text: str = "") -> None:
         self._stop()
+
+    def emit(self, outcome: Outcome) -> None:
+        self._stop()
+        self._counted += 1
+        self._console.print(_format_outcome(outcome, self._label_width, self._action_width))
 
     def _stop(self) -> None:
         if self._status is not None:
@@ -166,12 +199,12 @@ _NO_SKILLS = (
     "'skill-manager source available-skills' to discover and enable skills."
 )
 
-_SOURCE_ACTION_WORDS = {
+SOURCE_ACTION_WORDS = {
     "updated": "updated",
     "up_to_date": "up-to-date",
     "cloned": "cloned",
 }
-_LINK_ACTION_WORDS = {
+LINK_ACTION_WORDS = {
     "created": "linked",
     "exists": "already linked",
     "skipped": "skipped",
@@ -207,26 +240,38 @@ def render_outcomes(console: Console, outcomes: list[Outcome]) -> None:
     """Print result feedback as an aligned line stream — no table, no frame."""
     if not outcomes:
         return
-    label_width = max(cell_len(o.label) for o in outcomes)
-    action_width = max(cell_len(o.action) for o in outcomes)
+    label_width, action_width = _outcome_widths(outcomes)
     for outcome in outcomes:
-        line = Text("  ")
-        if outcome.ok:
-            line.append("✓", style="green")
-        else:
-            line.append("·", style="dim")
+        console.print(_format_outcome(outcome, label_width, action_width))
+
+
+def _outcome_widths(outcomes: list[Outcome]) -> tuple[int, int]:
+    """Column widths of one outcome block, in cells."""
+    return (
+        max(cell_len(o.label) for o in outcomes),
+        max(cell_len(o.action) for o in outcomes),
+    )
+
+
+def _format_outcome(outcome: Outcome, label_width: int, action_width: int) -> Text:
+    """One result line: mark, aligned label, aligned action, detail."""
+    line = Text("  ")
+    if outcome.ok:
+        line.append("✓", style="green")
+    else:
+        line.append("·", style="dim")
+    line.append("  ")
+    line.append(_pad_cell(outcome.label, label_width))
+    if outcome.action:
         line.append("  ")
-        line.append(_pad_cell(outcome.label, label_width))
-        if outcome.action:
-            line.append("  ")
-            line.append(_pad_cell(outcome.action, action_width))
-        if outcome.detail:
-            line.append("  ")
-            line.append(outcome.detail, style="dim")
-        if outcome.mark:
-            line.append("  ")
-            line.append(outcome.mark, style=_MARK_STYLE.get(outcome.mark, ""))
-        console.print(line)
+        line.append(_pad_cell(outcome.action, action_width))
+    if outcome.detail:
+        line.append("  ")
+        line.append(outcome.detail, style="dim")
+    if outcome.mark:
+        line.append("  ")
+        line.append(outcome.mark, style=_MARK_STYLE.get(outcome.mark, ""))
+    return line
 
 
 def render_note(console: Console, message: str) -> None:
@@ -387,29 +432,33 @@ def _source_detail(source: SourceEnsured) -> str:
     return source.commit[:8]
 
 
-def _source_outcome(source: SourceEnsured) -> Outcome:
+def source_outcome(source: SourceEnsured) -> Outcome:
+    """Permanent result line for one source pull / clone."""
     return Outcome(
         source.repo,
-        _SOURCE_ACTION_WORDS.get(source.action or "", ""),
+        SOURCE_ACTION_WORDS.get(source.action or "", ""),
         _source_detail(source),
     )
 
 
-def _sync_outcomes(result: SyncResult) -> list[Outcome]:
-    outcomes = [_source_outcome(source) for source in result.sources]
-    outcomes.extend(
-        Outcome(
-            link.name,
-            _LINK_ACTION_WORDS.get(link.action, link.action),
-            display_path(link.target) if link.target is not None else "",
-        )
-        for link in result.links
+def link_outcome(link: LinkDone) -> Outcome:
+    """Permanent result line for one skill link."""
+    return Outcome(
+        link.name,
+        LINK_ACTION_WORDS.get(link.action, link.action),
+        display_path(link.target) if link.target is not None else "",
     )
+
+
+def _sync_outcomes(result: SyncResult) -> list[Outcome]:
+    outcomes = [source_outcome(source) for source in result.sources]
+    outcomes.extend(link_outcome(link) for link in result.links)
     return outcomes
 
 
 def render_sync(console: Console, result: SyncResult) -> None:
-    """``sync``: one result line per operation, aligned as one block."""
+    """Sync results triggered by another command (enable/board): one result
+    line per operation, aligned as one block."""
     if not result.sources and not result.links:
         render_note(console, "Nothing to sync.")
         return
@@ -518,20 +567,15 @@ def render_source_action(
     render_outcomes(console, [Outcome(repo, action, detail, ok=ok)])
 
 
-def render_source_update(console: Console, result: SourceUpdateResult) -> None:
-    """``source update``: one result line per repo, or the empty state."""
-    if not result.updates:
-        render_note(console, "No sources registered (use 'source add' first)")
-        return
-    render_outcomes(console, [_source_outcome(update) for update in result.updates])
-
-
 __all__ = [
+    "LINK_ACTION_WORDS",
+    "SOURCE_ACTION_WORDS",
     "Outcome",
     "Progress",
     "ProgressSink",
     "display_path",
     "is_tty",
+    "link_outcome",
     "make_console",
     "render_available_skills",
     "render_board",
@@ -544,7 +588,7 @@ __all__ = [
     "render_outcomes",
     "render_source_action",
     "render_source_list",
-    "render_source_update",
     "render_sync",
     "render_warning",
+    "source_outcome",
 ]
