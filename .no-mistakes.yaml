@@ -10,6 +10,9 @@ commands:
   format: "uv run --frozen ruff format ."
   test: "uv run --frozen pytest -q"
 
+ignore_patterns:
+  - "uv.lock"
+
 test:
   instructions: |
     pytest 配置了 30s 超时；测试通过 CLI/公共接口断言可观察行为，不联网。
@@ -21,3 +24,6 @@ document:
     README.md 与 CLI 输出是英文对外面；AGENTS.md、CONTEXT.md 与 docs/ 是中文协作面。
     CONTEXT.md 拥有领域模型；docs/adr/ 一篇已决设计一篇 ADR；docs/agents/ 描述 issue、triage 与 domain 工作流。
     不新建文档面；缺什么先在现有归属文件里补齐。
+
+review:
+  max_fix_rounds: 2
