@@ -8,7 +8,7 @@
 - **环境与门禁**：
   - 安装依赖：`uv sync --locked --group dev`
   - 激活 pre-commit 钩子：`uv run pre-commit install`
-  - 单一校验入口（本地、pre-commit 与 CI 共用）：`just check`（含 `ruff check`、`ruff format --check`、`pytest`）；格式化用 `just format`。
+  - 单一校验入口（本地与 CI 共用）：`just check`（含 `ruff check`、`ruff format --check`、`pytest`）；格式化用 `just format`。
 - **交付**：功能分支直接 `git push origin <branch>` 并创建 PR，CI 通过且潭渊批准后合并。
 - **版本与发版**：
   - 版本号由 `hatch-vcs` 从 `v*` Git tag 推导，不手改版本文件。
