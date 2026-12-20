@@ -1,26 +1,21 @@
-## Agent skills
+# skill-manager
 
-### Language
+项目级声明式 Agent Skill 管理工具（Python 3.11+ / `uv` / `typer` / `rich` / `questionary` / `ruff` / `pytest` / `just`）。
 
-- README 与 CLI 输出用英文（对外产品面）
-- 开发协作（issue、ADR、agent 交流）用中文
+## 工作区
 
-### Delivery gate
+- **语言**：`README.md` 与 CLI 输出使用英文；开发协作（issue、ADR、PR、agent 交流）使用中文。
+- **环境与门禁**：
+  - 安装依赖：`uv sync --locked --group dev`
+  - 激活 pre-commit 钩子：`uv run pre-commit install`
+  - 单一校验入口（本地与 CI 共用）：`just check`（含 `ruff check`、`ruff format --check`、`pytest`）；格式化用 `just format`。
+- **交付**：功能分支直接 `git push origin <branch>` 并创建 PR，CI 通过且潭渊批准后合并。
+- **版本与发版**：
+  - 版本号由 `hatch-vcs` 从 `v*` Git tag 推导，不手改版本文件。
+  - 在已同步 `origin/main` 的提交上打 annotated tag（`git tag -a vX.Y.Z -m "..."`）并 `git push origin vX.Y.Z`，触发 `.github/workflows/publish.yml` 跑 `just check`、构建、Trusted Publishing 发布 PyPI（`cnife-skill-manager`）并创建 GitHub Release。
+  - 发版核对：确认 tag 提交位于 `origin/main`（`git merge-base --is-ancestor vX.Y.Z origin/main`）、`publish.yml` 成功、GitHub Release（`gh release view vX.Y.Z`）与 PyPI 最新版本一致。
 
-本仓库接入了 no-mistakes 门禁（配置见 `.no-mistakes.yaml`）。
+## 按需参考
 
-- 功能分支用 `git push no-mistakes <branch>` 推送；门禁会依次跑 review、test、document、lint，通过后自动推送并建 PR。
-- 不要直接 `git push origin`：那会绕过门禁。
-- 查看进度与门禁状态用 `no-mistakes axi status`；PR 仍需潭渊批准后合并。
-
-### Issue tracker
-
-Issues live as GitHub issues in this repo, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
-
-### Triage labels
-
-Five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
-
-### Domain docs
-
-Single-context: one `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+- 业务术语与领域模型：`GLOSSARY.md`、`docs/adr/`（协作流程见 `docs/agents/domain.md`）。
+- Issue 管理与分类标签：`docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`（五个标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。
