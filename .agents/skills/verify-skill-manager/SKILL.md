@@ -70,7 +70,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
   ```bash
   "$H" tty-run --cols 120 --rows 36 --evidence <feature>/<step>.txt -- <skill-manager args...>
   ```
-  在独立 tmux PTY 中运行命令并等待退出，捕获完整表格、流式结果行与退出码；验证无色模式时加 `--no-color`。
+  在独立 tmux PTY 中运行命令并等待退出，捕获完整表格、流式结果行与退出码；验证无色模式时加 `--no-color`，并在证据文件头对比 `has_ansi_color=True`（默认彩色）与 `has_ansi_color=False`（`NO_COLOR=1`）。
 
 - **交互式 TUI（Skill board / 交互式 `enable` & `disable`）**：
   ```bash
@@ -127,7 +127,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
 | `doctor [--evidence <rel>]` | 只读检查二进制、版本、隔离边界、git、tmux 与沙箱健康 |
 | `cli [--cwd project\|home\|<abs>] [--no-color] [--evidence <rel>] -- <args...>` | 非交互执行 `skill-manager`（JSON 轨），原样透传 stdout/stderr 与退出码 |
 | `tty-run [--cwd ...] [--cols 120] [--rows 36] [--no-color] [--timeout 15] [--evidence <rel>] -- <args...>` | 在独立 tmux PTY 中执行非交互命令（Human Rich 轨） |
-| `tui-start [--session main] [--cwd ...] [--cols 120] [--rows 36] -- <args...>` | 在独立 tmux session 启动交互式 Board 或 picker |
+| `tui-start [--session main] [--cwd ...] [--cols 120] [--rows 36] [--no-color] -- <args...>` | 在独立 tmux session 启动交互式 Board 或 picker |
 | `tui-wait [--session main] --text <substr> [--timeout 10] [--evidence <rel>]` | 轮询等待屏幕出现文本锚点 |
 | `tui-send [--session main] [--literal] [--delay 0.08] <keys...>` | 向 TUI 发送按键名或字面文本 |
 | `tui-capture [--session main] [--full] [--evidence <rel>]` | 捕获当前 TUI 屏幕 |
