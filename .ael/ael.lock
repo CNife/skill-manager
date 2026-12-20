@@ -1,0 +1,32 @@
+{
+  "entities": {
+    "constraint.offline-deterministic-tests": {
+      "verifier_files": {
+        "tests/test_network_behavior.py": {
+          "content_hash": "922fe0bf69f756d298b9cd39924b3a88e8ee7b2277940e587f0e059b8a6b77c4"
+        }
+      }
+    },
+    "invariant.board-plan-validated-before-write": {
+      "verifier_files": {
+        "tests/test_board.py": {
+          "content_hash": "676b5e568177043a2b8ae3c3ae2ed0c3d44bfc6cdcf0bcf33efe15276b7aee35"
+        }
+      }
+    },
+    "invariant.sync-never-overwrites-external-entries": {
+      "verifier_files": {
+        "tests/test_links.py": {
+          "content_hash": "b477450d69e0ac493c5b12ae306d0b7aed2db96d758213ebd4e6ed7849d6e217"
+        }
+      }
+    },
+    "invariant.unique-single-segment-skill-names": {
+      "verifier_files": {
+        "tests/test_duplicate_names.py": {
+          "content_hash": "678ba81ce89287f28c750a14bc346470161815db3e65286a91cec9afbf220f72"
+        }
+      }
+    }
+  }
+}

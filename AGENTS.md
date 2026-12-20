@@ -4,7 +4,7 @@
 
 ## 工作区
 
-- **语言**：`README.md` 与 CLI 输出使用英文；开发协作（issue、ADR、PR、agent 交流）使用中文。
+- **语言**：`README.md` 与 CLI 输出使用英文；开发协作（issue、PR、agent 交流）使用中文。
 - **环境与门禁**：
   - 安装依赖：`uv sync --locked --group dev`
   - 激活 pre-commit 钩子：`uv run pre-commit install`
@@ -17,5 +17,6 @@
 
 ## 按需参考
 
-- 业务术语与领域模型：`GLOSSARY.md`、`docs/adr/`（协作流程见 `docs/agents/domain.md`）。
+- 业务术语遵循 `GLOSSARY.md`（协作流程见 `docs/agents/domain.md`）。
+- 架构决策、组件边界与不变量以 `.ael/` 为准（`ael map` / `ael contract <file>` / `ael check --strict --depth`）。
 - Issue 管理与分类标签：`docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`（五个标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。
