@@ -97,7 +97,7 @@ def skill_md_text(name: str, description: str, *, internal: bool = False) -> str
 def git_commit_env() -> dict[str, str]:
     env = dict(os.environ)
     env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env.pop("GIT_CONFIG_GLOBAL", None)
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_AUTHOR_NAME"] = "Verify Bot"
     env["GIT_AUTHOR_EMAIL"] = "verify@example.invalid"
     env["GIT_COMMITTER_NAME"] = "Verify Bot"
@@ -382,8 +382,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if sm_doc.returncode == 0:
         try:
             parsed = json.loads(sm_doc.stdout)
-            sm_doc_ok = parsed.get("ok") is True
-        except json.JSONDecodeError:
+            problems = parsed.get("data", {}).get("problems")
+            sm_doc_ok = parsed.get("ok") is True and problems == []
+        except (json.JSONDecodeError, AttributeError):
             sm_doc_ok = False
     record("skill_manager_doctor_json", sm_doc_ok, sm_detail)
 
@@ -504,8 +505,16 @@ def start_tmux_command(
     return runner, exit_file
 
 
-def capture_pane(meta: dict[str, Any], session: str, *, full_history: bool = False) -> str:
+def capture_pane(
+    meta: dict[str, Any],
+    session: str,
+    *,
+    full_history: bool = False,
+    escape_sequences: bool = False,
+) -> str:
     cmd = [*tmux_base(meta), "capture-pane", "-p", "-t", session]
+    if escape_sequences:
+        cmd.append("-e")
     if full_history:
         cmd.extend(["-S", "-"])
     raw = run_cmd(cmd).stdout
@@ -526,6 +535,18 @@ def wait_for_exit_file(exit_file: Path, timeout: float) -> int:
     raise TimeoutError(f"Timed out after {timeout}s waiting for exit file {exit_file}")
 
 
+def has_ansi_color_sgr(text: str) -> bool:
+    for match in re.finditer(r"\x1b\[([0-9;:]*)m", text):
+        for part in match.group(1).split(";"):
+            head = part.split(":", 1)[0]
+            if not head:
+                continue
+            code = int(head)
+            if 30 <= code <= 38 or 40 <= code <= 48 or 90 <= code <= 97 or 100 <= code <= 107:
+                return True
+    return False
+
+
 def cmd_tty_run(args: argparse.Namespace) -> int:
     run_id = resolve_run_id(args.run_id)
     meta = load_meta(run_id)
@@ -542,10 +563,14 @@ def cmd_tty_run(args: argparse.Namespace) -> int:
         rows=args.rows,
         no_color=args.no_color,
     )
+    has_ansi_color = False
     try:
         rc = wait_for_exit_file(exit_file, args.timeout)
         time.sleep(0.05)
         screen = capture_pane(meta, session, full_history=True).rstrip("\n") + "\n"
+        if args.evidence:
+            raw_ansi = capture_pane(meta, session, full_history=True, escape_sequences=True)
+            has_ansi_color = has_ansi_color_sgr(raw_ansi)
     finally:
         subprocess.run(
             [*tmux_base(meta), "kill-session", "-t", session],
@@ -560,7 +585,7 @@ def cmd_tty_run(args: argparse.Namespace) -> int:
             f"# timestamp: {datetime.now(UTC).isoformat()}\n"
             f"# cwd: {cwd}\n"
             f"# command: skill-manager {' '.join(shlex.quote(a) for a in sm_args)}\n"
-            f"# size: {args.cols}x{args.rows} no_color={args.no_color}\n"
+            f"# size: {args.cols}x{args.rows} no_color={args.no_color} has_ansi_color={has_ansi_color}\n"
             f"# exit_code: {rc}\n"
             "---\n"
         )
