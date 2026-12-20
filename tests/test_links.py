@@ -3,7 +3,12 @@ from pathlib import Path
 import pytest
 
 from skill_manager.config import SkillRef
-from skill_manager.links import LinkError, ensure_link
+from skill_manager.links import (
+    LinkError,
+    ensure_link,
+    is_managed_link,
+    prune_managed_links,
+)
 
 
 def _make_skill(cache: Path, repo: str, path: str, content: str = "# skill\n") -> Path:
@@ -113,3 +118,77 @@ def test_ensure_link_root_path(tmp_path: Path) -> None:
     assert res.action == "created"
     assert (skills_dir / "kami").is_symlink()
     assert (skills_dir / "kami" / "SKILL.md").is_file()
+
+
+def test_ensure_link_updates_retargeted_managed_symlink(tmp_path: Path) -> None:
+    cache = tmp_path / "cache" / "repos"
+    old_target = _make_skill(cache, "tw93/Waza", "skills/read", "# old\n")
+    new_target = _make_skill(cache, "other/Repo", "skills/read", "# new\n")
+    skills_dir = tmp_path / "proj" / ".agents" / "skills"
+    ensure_link(SkillRef("read", "tw93/Waza", "skills/read"), cache, skills_dir)
+    assert (skills_dir / "read").resolve() == old_target
+
+    res = ensure_link(SkillRef("read", "other/Repo", "skills/read"), cache, skills_dir)
+    assert res.action == "updated"
+    assert (skills_dir / "read").resolve() == new_target
+    assert (skills_dir / "read" / "SKILL.md").read_text() == "# new\n"
+
+
+def test_ensure_link_updates_dangling_managed_symlink(tmp_path: Path) -> None:
+    cache = tmp_path / "cache" / "repos"
+    new_target = _make_skill(cache, "other/Repo", "skills/read", "# new\n")
+    skills_dir = tmp_path / "proj" / ".agents" / "skills"
+    skills_dir.mkdir(parents=True)
+    dangling = cache / "tw93" / "Removed" / "skills" / "read"
+    (skills_dir / "read").symlink_to(dangling)
+
+    res = ensure_link(SkillRef("read", "other/Repo", "skills/read"), cache, skills_dir)
+    assert res.action == "updated"
+    assert (skills_dir / "read").resolve() == new_target
+
+
+def test_is_managed_link_rejects_cache_root_and_escape(tmp_path: Path) -> None:
+    cache = tmp_path / "cache" / "repos"
+    cache.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    skills_dir = tmp_path / "proj" / ".agents" / "skills"
+    skills_dir.mkdir(parents=True)
+
+    to_root = skills_dir / "to-root"
+    to_root.symlink_to(cache)
+    to_escape = skills_dir / "to-escape"
+    to_escape.symlink_to(cache / ".." / ".." / "outside")
+    real_dir = skills_dir / "local"
+    real_dir.mkdir()
+
+    assert not is_managed_link(to_root, cache)
+    assert not is_managed_link(to_escape, cache)
+    assert not is_managed_link(real_dir, cache)
+
+
+def test_prune_managed_links_removes_only_undeclared_managed_links(tmp_path: Path) -> None:
+    cache = tmp_path / "cache" / "repos"
+    _make_skill(cache, "tw93/Waza", "skills/keep")
+    _make_skill(cache, "tw93/Waza", "skills/drop")
+    skills_dir = tmp_path / "proj" / ".agents" / "skills"
+
+    ensure_link(SkillRef("keep", "tw93/Waza", "skills/keep"), cache, skills_dir)
+    ensure_link(SkillRef("drop", "tw93/Waza", "skills/drop"), cache, skills_dir)
+    (skills_dir / "dangling").symlink_to(cache / "tw93" / "Gone" / "skills" / "dangling")
+
+    external_target = tmp_path / "external"
+    external_target.mkdir()
+    (skills_dir / "ext").symlink_to(external_target)
+    (skills_dir / "local-dir").mkdir()
+
+    removed = prune_managed_links({"keep"}, cache, skills_dir)
+    assert [(item.name, item.action) for item in removed] == [
+        ("dangling", "removed"),
+        ("drop", "removed"),
+    ]
+    assert (skills_dir / "keep").is_symlink()
+    assert not (skills_dir / "drop").exists() and not (skills_dir / "drop").is_symlink()
+    assert not (skills_dir / "dangling").exists() and not (skills_dir / "dangling").is_symlink()
+    assert (skills_dir / "ext").is_symlink()
+    assert (skills_dir / "local-dir").is_dir()

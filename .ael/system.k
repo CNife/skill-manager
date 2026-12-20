@@ -182,12 +182,13 @@ dec_explicit_name = ael.Decision("explicit-skill-name") {
     governs = [ref.component("config"), ref.component("links")]
 }
 
-dec_sync_add_only = ael.Decision("sync-add-only") {
-    title = "Sync is strictly add-only and non-destructive"
-    statement = "sync ensures declared sources and symlinks exist without deleting undeclared links or overwriting external symlinks or non-link entries."
-    rationale = "Conservative safety prevents accidentally deleting hand-crafted user links when ownership metadata is not tracked; removal is explicit via disable."
+dec_sync_reconcile = ael.Decision("sync-reconcile-managed-links") {
+    title = "Sync reconciles managed symlinks while preserving external entries"
+    statement = "sync creates, updates, and prunes symlinks in .agents/skills/ whose targets lie inside the source cache, without touching external symlinks or non-symlink entries."
+    rationale = "Removing or switching a declared skill in .skill-manager.json on one machine must take effect on another machine after sync. Ownership is determined unambiguously by whether the symlink target resolves inside the source cache root, avoiding separate ownership metadata while keeping user-created links and local directories intact."
     rejected_alternatives = {
-        "two-way-reconcile": "Risks deleting user-created symlinks or local skill directories not managed by skill-manager."
+        "add-only-sync": "Leaves stale managed symlinks behind when declarations are removed or switched on another machine."
+        "delete-all-undeclared": "Risks deleting user-created external symlinks or local skill directories not managed by skill-manager."
     }
     governs = [ref.component("cli"), ref.component("links")]
 }
@@ -245,7 +246,7 @@ dec_packaging_release = ael.Decision("packaging-and-release") {
 
 inv_sync_non_destructive = ael.Invariant("sync-never-overwrites-external-entries") {
     title = "Sync preserves external symlinks and non-symlink entries"
-    statement = "sync and link creation never delete undeclared links or overwrite pre-existing external symlinks or real directories in .agents/skills/."
+    statement = "sync and link creation reconcile symlinks pointing inside the source cache (updating retargeted links and pruning undeclared managed links) while never deleting or overwriting external symlinks or real directories or files in .agents/skills/."
     category = "safety"
     scope = [ref.component("links"), ref.component("cli")]
 }

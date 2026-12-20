@@ -36,7 +36,7 @@ class SourceEnsured:
 @dataclass(frozen=True)
 class LinkDone:
     name: str
-    action: str  # created | exists | skipped
+    action: str  # created | exists | updated | removed | skipped
     target: Path | None = None  # human-track detail; never serialized
 
 

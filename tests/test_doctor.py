@@ -282,6 +282,22 @@ def test_doctor_orphan_link(tmp_path, make_source_repo, monkeypatch) -> None:
     assert "orphan_link" in _codes(body)
     prob = _find(body, "orphan_link")
     assert prob["name"] == "orphan"
+    assert "manually" in prob["fix"]
+
+
+def test_doctor_managed_orphan_link_suggests_sync(tmp_path, make_source_repo, monkeypatch) -> None:
+    project, _ = _seed_cached_source(tmp_path, make_source_repo)
+    _write_config(project, [])
+    monkeypatch.chdir(project)
+    skills_dir = project / ".agents" / "skills"
+    skills_dir.mkdir(parents=True)
+    (skills_dir / "read").symlink_to(paths.repos_cache_dir() / "tw93/Waza/skills/read")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0
+    body = _parse_json(result)
+    prob = _find(body, "orphan_link")
+    assert prob["name"] == "read"
+    assert prob["fix"] == "skill-manager sync"
 
 
 def test_doctor_declared_path_invalid(tmp_path, make_source_repo, monkeypatch) -> None:

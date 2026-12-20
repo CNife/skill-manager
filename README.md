@@ -50,7 +50,7 @@ Create `./.skill-manager.json` in your project:
 
 ```bash
 skill-manager                          # interactive TTY: the board — enable and disable on one screen
-skill-manager sync                     # clone/fetch sources, link declared skills
+skill-manager sync                     # clone/fetch sources, reconcile managed links
 skill-manager list                     # show sources and skill status
 skill-manager enable                   # interactive TTY: filterable source → multi-select skills
 skill-manager enable <repo> <name>...  # non-interactive batch enable (path derived from cache)
@@ -170,7 +170,7 @@ skill-manager source available-skills [repo] # list skills in the cache (no proj
 skill-manager source available-skills --all  # include hidden/internal skills
 ```
 
-`sync` is idempotent and never overwrites an existing non-tool symlink (it skips with a notice). Sources are derived from the declared skills' `repo` fields.
+`sync` is idempotent: it creates, updates, and prunes symlinks pointing inside the source cache to match declarations, while leaving external symlinks and non-symlink entries untouched (skipping collisions with a notice). Sources are derived from the declared skills' `repo` fields.
 
 **Cache shape.** A Source cache is a *sparse slice*, not a full mirror: it is cloned with `git clone --filter=blob:none --sparse` (history kept in full) and its working tree materializes only the directories that contain a `SKILL.md` — plus root-level files. The set is unfiltered, so hidden and noise directories (`node_modules/…`, `.archive/…`) land too; anything `--all` can discover is therefore on disk. A repo whose *root* holds `SKILL.md` is materialized whole, since such a skill's assets may live anywhere.
 
