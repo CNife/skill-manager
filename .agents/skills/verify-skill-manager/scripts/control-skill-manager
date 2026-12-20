@@ -1,0 +1,987 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+SANDBOX_DIR_PREFIX = "skill-manager-verify-"
+EVIDENCE_DIR_PREFIX = "skill-manager-verify-evidence-"
+MIN_GIT_VERSION = (2, 36)
+
+
+def temp_root() -> Path:
+    return Path(tempfile.gettempdir()).resolve()
+
+
+def find_repo_root() -> Path:
+    return Path(__file__).resolve().parents[4]
+
+
+def resolve_run_id(arg_run_id: str | None) -> str:
+    run_id = arg_run_id or os.environ.get("VERIFY_SM_RUN_ID", "")
+    if not run_id:
+        raise SystemExit("Missing --run-id (or VERIFY_SM_RUN_ID).")
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        raise SystemExit(f"Invalid run_id: {run_id!r}")
+    return run_id
+
+
+def sandbox_path(run_id: str) -> Path:
+    return temp_root() / f"{SANDBOX_DIR_PREFIX}{run_id}"
+
+
+def meta_path(run_id: str) -> Path:
+    return sandbox_path(run_id) / "meta.json"
+
+
+def load_meta(run_id: str) -> dict[str, Any]:
+    path = meta_path(run_id)
+    if not path.is_file():
+        raise SystemExit(f"Verification instance not found: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def save_meta(meta: dict[str, Any]) -> None:
+    path = Path(meta["sandbox_dir"]) / "meta.json"
+    path.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def run_cmd(
+    args: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        args,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check and result.returncode != 0:
+        cmd_str = " ".join(args)
+        raise RuntimeError(
+            f"Command failed ({result.returncode}): {cmd_str}\n"
+            f"stdout: {result.stdout}\nstderr: {result.stderr}"
+        )
+    return result
+
+
+def parse_git_version(text: str) -> tuple[int, int]:
+    match = re.search(r"(\d+)\.(\d+)", text)
+    if not match:
+        return (0, 0)
+    return (int(match.group(1)), int(match.group(2)))
+
+
+def skill_md_text(name: str, description: str, *, internal: bool = False) -> str:
+    extra = "metadata:\n  internal: true\n" if internal else ""
+    return f"---\nname: {name}\ndescription: {description}\n{extra}---\n\n# {name}\n"
+
+
+def git_commit_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env.pop("GIT_CONFIG_GLOBAL", None)
+    env["GIT_AUTHOR_NAME"] = "Verify Bot"
+    env["GIT_AUTHOR_EMAIL"] = "verify@example.invalid"
+    env["GIT_COMMITTER_NAME"] = "Verify Bot"
+    env["GIT_COMMITTER_EMAIL"] = "verify@example.invalid"
+    return env
+
+
+def create_seeded_repo(
+    remotes_dir: Path,
+    work_root: Path,
+    repo: str,
+    files: dict[str, str],
+) -> str:
+    owner, name = repo.split("/", 1)
+    bare_dir = remotes_dir / owner / f"{name}.git"
+    work_dir = work_root / owner / name
+    bare_dir.parent.mkdir(parents=True, exist_ok=True)
+    work_dir.parent.mkdir(parents=True, exist_ok=True)
+    env = git_commit_env()
+
+    run_cmd(["git", "init", "--bare", "-b", "main", str(bare_dir)], env=env)
+    run_cmd(["git", "-C", str(bare_dir), "config", "uploadpack.allowFilter", "true"], env=env)
+
+    run_cmd(["git", "init", "-b", "main", str(work_dir)], env=env)
+    for rel, content in files.items():
+        target = work_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+
+    run_cmd(["git", "-C", str(work_dir), "add", "-A"], env=env)
+    run_cmd(["git", "-C", str(work_dir), "commit", "-m", f"seed {repo}"], env=env)
+    run_cmd(["git", "-C", str(work_dir), "remote", "add", "origin", str(bare_dir)], env=env)
+    run_cmd(["git", "-C", str(work_dir), "push", "-u", "origin", "main"], env=env)
+    return run_cmd(["git", "-C", str(work_dir), "rev-parse", "HEAD"], env=env).stdout.strip()
+
+
+def seed_offline_remotes(remotes_dir: Path, work_root: Path) -> dict[str, str]:
+    seeds: dict[str, dict[str, str]] = {
+        "acme/alpha": {
+            "README.md": "# acme/alpha\n",
+            "docs/notes.txt": "Non-skill asset omitted by sparse checkout.\n",
+            "skills/read/SKILL.md": skill_md_text("read", "Read and inspect project files"),
+            "skills/write/SKILL.md": skill_md_text("write", "Draft and edit documents"),
+            "skills/shared/SKILL.md": skill_md_text("shared", "Shared skill from acme/alpha"),
+            ".hidden/secret/SKILL.md": skill_md_text("secret", "Hidden dot-dir skill"),
+            "skills/internal-tool/SKILL.md": skill_md_text(
+                "internal-tool",
+                "Internal maintenance skill",
+                internal=True,
+            ),
+        },
+        "acme/beta": {
+            "README.md": "# acme/beta\n",
+            "skills/shared/SKILL.md": skill_md_text("shared", "Shared skill from acme/beta"),
+            "skills/review/SKILL.md": skill_md_text("review", "Review code changes"),
+        },
+        "acme/root-only": {
+            "SKILL.md": skill_md_text("root-only", "Whole-repo skill at repository root"),
+            "assets/guide.txt": "Root skill asset preserved by full checkout.\n",
+        },
+    }
+    commits: dict[str, str] = {}
+    for repo, files in seeds.items():
+        commits[repo] = create_seeded_repo(remotes_dir, work_root, repo, files)
+    return commits
+
+
+def write_sandbox_gitconfig(home_dir: Path, remotes_dir: Path, mode: str) -> None:
+    gitconfig = home_dir / ".gitconfig"
+    if mode == "offline":
+        gitconfig.write_text(
+            f'[url "file://{remotes_dir}/"]\n'
+            "\tinsteadOf = https://github.com/\n"
+            '[protocol "file"]\n'
+            "\tallow = always\n",
+            encoding="utf-8",
+        )
+        return
+    if gitconfig.exists():
+        gitconfig.unlink()
+
+
+def sandbox_env(meta: dict[str, Any], *, no_color: bool = False) -> dict[str, str]:
+    venv_bin = str(Path(meta["binary"]).parent)
+    base_path = os.environ.get("PATH", "/usr/bin:/bin")
+    env: dict[str, str] = {
+        "PATH": f"{venv_bin}:{base_path}",
+        "HOME": meta["home_dir"],
+        "XDG_CONFIG_HOME": meta["config_dir"],
+        "XDG_CACHE_HOME": meta["cache_dir"],
+        "TERM": "xterm-256color",
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    if no_color:
+        env["NO_COLOR"] = "1"
+    return env
+
+
+def resolve_cwd(meta: dict[str, Any], cwd_choice: str) -> Path:
+    if cwd_choice == "project":
+        return Path(meta["project_dir"])
+    if cwd_choice == "home":
+        return Path(meta["home_dir"])
+    return Path(cwd_choice).resolve()
+
+
+def write_evidence(meta: dict[str, Any], relpath: str | None, payload: str) -> Path | None:
+    if not relpath:
+        return None
+    evidence_root = Path(meta["evidence_dir"]).resolve()
+    target = (evidence_root / relpath).resolve()
+    if not target.is_relative_to(evidence_root):
+        raise SystemExit(f"Evidence path escapes evidence_dir: {relpath}")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(payload, encoding="utf-8")
+    return target
+
+
+def tmux_base(meta: dict[str, Any]) -> list[str]:
+    return ["tmux", "-S", meta["tmux_socket"], "-f", "/dev/null"]
+
+
+def kill_tmux_server(meta: dict[str, Any]) -> None:
+    subprocess.run(
+        [*tmux_base(meta), "kill-server"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def ensure_binary(repo_root: Path, *, skip_sync: bool) -> tuple[Path, str]:
+    binary = repo_root / ".venv" / "bin" / "skill-manager"
+    if not skip_sync or not binary.is_file():
+        run_cmd(["uv", "sync", "--locked", "--group", "dev"], cwd=repo_root)
+    if not binary.is_file():
+        raise SystemExit(f"Expected workspace binary missing: {binary}")
+    version = run_cmd([str(binary), "--version"], cwd=repo_root).stdout.strip()
+    return binary, version
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    repo_root = find_repo_root()
+    run_id = args.run_id or os.environ.get("VERIFY_SM_RUN_ID") or uuid.uuid4().hex[:8]
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", run_id):
+        raise SystemExit(f"Invalid run_id: {run_id!r}")
+
+    sdir = sandbox_path(run_id)
+    if sdir.exists():
+        raise SystemExit(f"Sandbox already exists for run_id={run_id}: {sdir}")
+
+    edir = (
+        Path(args.evidence_dir).resolve()
+        if args.evidence_dir
+        else temp_root() / f"{EVIDENCE_DIR_PREFIX}{run_id}"
+    )
+    if edir.is_relative_to(sdir.resolve()):
+        raise SystemExit(
+            "Evidence directory must live outside sandbox_dir so cleanup preserves it."
+        )
+
+    binary, version = ensure_binary(repo_root, skip_sync=args.no_sync)
+
+    home_dir = sdir / "home"
+    config_dir = sdir / "config"
+    cache_dir = sdir / "cache"
+    project_dir = sdir / "project"
+    remotes_dir = sdir / "remotes"
+    work_dir = sdir / "work"
+    sessions_dir = sdir / "sessions"
+    for directory in (
+        home_dir,
+        config_dir,
+        cache_dir,
+        project_dir,
+        remotes_dir,
+        work_dir,
+        sessions_dir,
+        edir,
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+
+    seed_commits: dict[str, str] = {}
+    if args.mode == "offline":
+        seed_commits = seed_offline_remotes(remotes_dir, work_dir)
+    write_sandbox_gitconfig(home_dir, remotes_dir, args.mode)
+
+    meta: dict[str, Any] = {
+        "run_id": run_id,
+        "created_at": datetime.now(UTC).isoformat(),
+        "repo_root": str(repo_root),
+        "binary": str(binary),
+        "version": version,
+        "mode": args.mode,
+        "sandbox_dir": str(sdir),
+        "evidence_dir": str(edir),
+        "home_dir": str(home_dir),
+        "config_dir": str(config_dir),
+        "cache_dir": str(cache_dir),
+        "project_dir": str(project_dir),
+        "remotes_dir": str(remotes_dir),
+        "work_dir": str(work_dir),
+        "sessions_dir": str(sessions_dir),
+        "tmux_socket": str(sdir / "tmux.sock"),
+        "seed_commits": seed_commits,
+    }
+    save_meta(meta)
+    print(json.dumps(meta, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    checks: list[dict[str, Any]] = []
+
+    def record(name: str, ok: bool, detail: str) -> None:
+        checks.append({"check": name, "ok": ok, "detail": detail})
+
+    repo_root = Path(meta["repo_root"])
+    binary = Path(meta["binary"])
+    expected_binary = (repo_root / ".venv" / "bin" / "skill-manager").resolve()
+    binary_ok = binary.is_file() and binary.resolve() == expected_binary
+    record("workspace_binary", binary_ok, f"binary={binary}")
+
+    if binary_ok:
+        live_ver = run_cmd([str(binary), "--version"], check=False).stdout.strip()
+        uv_ver = run_cmd(
+            ["uv", "run", "--no-sync", "skill-manager", "--version"], cwd=repo_root, check=False
+        ).stdout.strip()
+        ver_ok = bool(live_ver) and live_ver == meta["version"] and live_ver == uv_ver
+        record("version_match", ver_ok, f"meta={meta['version']} live={live_ver} uv={uv_ver}")
+    else:
+        record("version_match", False, "skipped: workspace binary invalid")
+
+    real_home = Path.home().resolve()
+    sdir = Path(meta["sandbox_dir"]).resolve()
+    edir = Path(meta["evidence_dir"]).resolve()
+    iso_ok = (
+        sdir.is_dir()
+        and Path(meta["home_dir"]).resolve() != real_home
+        and Path(meta["home_dir"]).resolve().is_relative_to(sdir)
+        and Path(meta["config_dir"]).resolve().is_relative_to(sdir)
+        and Path(meta["cache_dir"]).resolve().is_relative_to(sdir)
+        and Path(meta["project_dir"]).resolve().is_relative_to(sdir)
+        and not edir.is_relative_to(sdir)
+    )
+    record("isolation_and_evidence", iso_ok, f"sandbox={sdir} evidence={edir}")
+
+    git_res = run_cmd(["git", "--version"], check=False)
+    git_ver = parse_git_version(git_res.stdout)
+    record(
+        "git_version",
+        git_res.returncode == 0 and git_ver >= MIN_GIT_VERSION,
+        git_res.stdout.strip(),
+    )
+
+    tmux_res = run_cmd(["tmux", "-V"], check=False)
+    record("tmux_available", tmux_res.returncode == 0, tmux_res.stdout.strip())
+
+    env = sandbox_env(meta)
+    if meta["mode"] == "offline":
+        ls_res = run_cmd(
+            ["git", "ls-remote", "https://github.com/acme/alpha.git", "HEAD"], env=env, check=False
+        )
+        head_ok = ls_res.returncode == 0 and meta["seed_commits"]["acme/alpha"] in ls_res.stdout
+        record("offline_insteadof_seed", head_ok, ls_res.stdout.strip() or ls_res.stderr.strip())
+    else:
+        gitconfig = Path(meta["home_dir"]) / ".gitconfig"
+        record(
+            "github_mode_clean_gitconfig",
+            not gitconfig.exists(),
+            f"gitconfig_exists={gitconfig.exists()}",
+        )
+
+    sm_doc = run_cmd([str(binary), "doctor"], cwd=Path(meta["project_dir"]), env=env, check=False)
+    sm_doc_ok = False
+    sm_detail = sm_doc.stdout.strip() or sm_doc.stderr.strip()
+    if sm_doc.returncode == 0:
+        try:
+            parsed = json.loads(sm_doc.stdout)
+            sm_doc_ok = parsed.get("ok") is True
+        except json.JSONDecodeError:
+            sm_doc_ok = False
+    record("skill_manager_doctor_json", sm_doc_ok, sm_detail)
+
+    overall = all(item["ok"] for item in checks)
+    report = {
+        "ok": overall,
+        "run_id": run_id,
+        "mode": meta["mode"],
+        "version": meta["version"],
+        "sandbox_dir": meta["sandbox_dir"],
+        "evidence_dir": meta["evidence_dir"],
+        "checks": checks,
+    }
+    output = json.dumps(report, indent=2, ensure_ascii=False)
+    write_evidence(meta, args.evidence, output + "\n")
+    print(output)
+    return 0 if overall else 1
+
+
+def strip_double_dash(cmd_args: list[str]) -> list[str]:
+    if cmd_args and cmd_args[0] == "--":
+        return cmd_args[1:]
+    return cmd_args
+
+
+def cmd_cli(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    sm_args = strip_double_dash(args.command)
+    cwd = resolve_cwd(meta, args.cwd)
+    env = sandbox_env(meta, no_color=args.no_color)
+    full_cmd = [meta["binary"], *sm_args]
+
+    result = subprocess.run(
+        full_cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if args.evidence:
+        record = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "surface": "cli-json-track",
+            "cwd": str(cwd),
+            "command": ["skill-manager", *sm_args],
+            "exit_code": result.returncode,
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+        }
+        write_evidence(meta, args.evidence, json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+def start_tmux_command(
+    meta: dict[str, Any],
+    session: str,
+    sm_args: list[str],
+    *,
+    cwd: Path,
+    cols: int,
+    rows: int,
+    no_color: bool,
+) -> tuple[Path, Path]:
+    sessions_dir = Path(meta["sessions_dir"])
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    runner = sessions_dir / f"{session}.sh"
+    exit_file = sessions_dir / f"{session}.exit"
+    if exit_file.exists():
+        exit_file.unlink()
+
+    env = sandbox_env(meta, no_color=no_color)
+    exports = "\n".join(f"export {k}={shlex.quote(v)}" for k, v in env.items())
+    cmd_line = " ".join(shlex.quote(part) for part in [meta["binary"], *sm_args])
+    runner.write_text(
+        "#!/usr/bin/env bash\n"
+        f"{exports}\n"
+        "unset GIT_CONFIG_GLOBAL\n"
+        f"cd {shlex.quote(str(cwd))}\n"
+        f"{cmd_line}\n"
+        "rc=$?\n"
+        f"printf '%s\\n' \"$rc\" > {shlex.quote(str(exit_file))}\n"
+        'exit "$rc"\n',
+        encoding="utf-8",
+    )
+    runner.chmod(0o700)
+
+    subprocess.run(
+        [*tmux_base(meta), "kill-session", "-t", session],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    run_cmd(
+        [
+            *tmux_base(meta),
+            "new-session",
+            "-d",
+            "-s",
+            session,
+            "-x",
+            str(cols),
+            "-y",
+            str(rows),
+            str(runner),
+        ]
+    )
+    run_cmd([*tmux_base(meta), "set-option", "-s", "escape-time", "10"])
+    run_cmd([*tmux_base(meta), "set-option", "-t", session, "remain-on-exit", "on"])
+    run_cmd([*tmux_base(meta), "set-option", "-t", session, "remain-on-exit-format", ""])
+    return runner, exit_file
+
+
+def capture_pane(meta: dict[str, Any], session: str, *, full_history: bool = False) -> str:
+    cmd = [*tmux_base(meta), "capture-pane", "-p", "-t", session]
+    if full_history:
+        cmd.extend(["-S", "-"])
+    raw = run_cmd(cmd).stdout
+    lines = raw.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def wait_for_exit_file(exit_file: Path, timeout: float) -> int:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if exit_file.is_file():
+            content = exit_file.read_text(encoding="utf-8").strip()
+            if content:
+                return int(content)
+        time.sleep(0.05)
+    raise TimeoutError(f"Timed out after {timeout}s waiting for exit file {exit_file}")
+
+
+def cmd_tty_run(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    sm_args = strip_double_dash(args.command)
+    cwd = resolve_cwd(meta, args.cwd)
+    session = f"tty-{uuid.uuid4().hex[:6]}"
+
+    _, exit_file = start_tmux_command(
+        meta,
+        session,
+        sm_args,
+        cwd=cwd,
+        cols=args.cols,
+        rows=args.rows,
+        no_color=args.no_color,
+    )
+    try:
+        rc = wait_for_exit_file(exit_file, args.timeout)
+        time.sleep(0.05)
+        screen = capture_pane(meta, session, full_history=True).rstrip("\n") + "\n"
+    finally:
+        subprocess.run(
+            [*tmux_base(meta), "kill-session", "-t", session],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    if args.evidence:
+        header = (
+            f"# surface: cli-human-tty\n"
+            f"# timestamp: {datetime.now(UTC).isoformat()}\n"
+            f"# cwd: {cwd}\n"
+            f"# command: skill-manager {' '.join(shlex.quote(a) for a in sm_args)}\n"
+            f"# size: {args.cols}x{args.rows} no_color={args.no_color}\n"
+            f"# exit_code: {rc}\n"
+            "---\n"
+        )
+        write_evidence(meta, args.evidence, header + screen)
+
+    sys.stdout.write(screen)
+    return rc
+
+
+def cmd_tui_start(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    sm_args = strip_double_dash(args.command)
+    cwd = resolve_cwd(meta, args.cwd)
+    start_tmux_command(
+        meta,
+        args.session,
+        sm_args,
+        cwd=cwd,
+        cols=args.cols,
+        rows=args.rows,
+        no_color=args.no_color,
+    )
+    print(
+        json.dumps(
+            {
+                "started": True,
+                "session": args.session,
+                "command": ["skill-manager", *sm_args],
+                "cwd": str(cwd),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_tui_wait(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    deadline = time.monotonic() + args.timeout
+    last_screen = ""
+    while time.monotonic() < deadline:
+        last_screen = capture_pane(meta, args.session)
+        if args.text in last_screen:
+            if args.evidence:
+                write_evidence(meta, args.evidence, last_screen)
+            sys.stdout.write(last_screen)
+            return 0
+        time.sleep(0.05)
+    sys.stderr.write(f"Timeout waiting for text {args.text!r} in session {args.session!r}.\n")
+    sys.stderr.write("Last screen:\n" + last_screen + "\n")
+    return 1
+
+
+def cmd_tui_send(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    if args.literal:
+        text = " ".join(args.keys)
+        run_cmd([*tmux_base(meta), "send-keys", "-t", args.session, "-l", "--", text])
+        return 0
+    for index, key in enumerate(args.keys):
+        if index > 0:
+            time.sleep(args.delay)
+        run_cmd([*tmux_base(meta), "send-keys", "-t", args.session, key])
+    return 0
+
+
+def cmd_tui_capture(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    screen = capture_pane(meta, args.session, full_history=args.full)
+    if args.evidence:
+        header = (
+            f"# surface: tui-capture\n"
+            f"# timestamp: {datetime.now(UTC).isoformat()}\n"
+            f"# session: {args.session}\n"
+            "---\n"
+        )
+        write_evidence(meta, args.evidence, header + screen)
+    sys.stdout.write(screen)
+    return 0
+
+
+def cmd_tui_wait_exit(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    exit_file = Path(meta["sessions_dir"]) / f"{args.session}.exit"
+    try:
+        rc = wait_for_exit_file(exit_file, args.timeout)
+        time.sleep(0.05)
+        screen = capture_pane(meta, args.session, full_history=True).rstrip("\n") + "\n"
+    finally:
+        subprocess.run(
+            [*tmux_base(meta), "kill-session", "-t", args.session],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    if args.evidence:
+        header = (
+            f"# surface: tui-exit\n"
+            f"# timestamp: {datetime.now(UTC).isoformat()}\n"
+            f"# session: {args.session}\n"
+            f"# exit_code: {rc}\n"
+            "---\n"
+        )
+        write_evidence(meta, args.evidence, header + screen)
+
+    sys.stdout.write(screen)
+    return rc
+
+
+def inspect_links_dir(skills_dir: Path) -> list[dict[str, Any]]:
+    if not skills_dir.is_dir():
+        return []
+    entries: list[dict[str, Any]] = []
+    for item in sorted(skills_dir.iterdir(), key=lambda p: p.name):
+        is_symlink = item.is_symlink()
+        target = os.readlink(item) if is_symlink else None
+        resolved = str(item.resolve()) if item.exists() else None
+        skill_md = item / "SKILL.md"
+        first_line = None
+        if skill_md.is_file():
+            text = skill_md.read_text(encoding="utf-8", errors="replace").splitlines()
+            first_line = text[0] if text else ""
+        entries.append(
+            {
+                "name": item.name,
+                "is_symlink": is_symlink,
+                "exists": item.exists(),
+                "target": target,
+                "resolved": resolved,
+                "skill_md_first_line": first_line,
+            }
+        )
+    return entries
+
+
+def read_json_or_none(path: Path) -> Any:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {"raw": path.read_text(encoding="utf-8", errors="replace")}
+
+
+def inspect_cache_repos(cache_root: Path) -> dict[str, dict[str, Any]]:
+    if not cache_root.is_dir():
+        return {}
+    repos: dict[str, dict[str, Any]] = {}
+    for owner in sorted(cache_root.iterdir(), key=lambda p: p.name):
+        if not owner.is_dir():
+            continue
+        for repo_dir in sorted(owner.iterdir(), key=lambda p: p.name):
+            if not repo_dir.is_dir():
+                continue
+            head_res = run_cmd(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], check=False)
+            files = sorted(
+                str(p.relative_to(repo_dir))
+                for p in repo_dir.rglob("*")
+                if p.is_file() and ".git" not in p.parts
+            )
+            repos[f"{owner.name}/{repo_dir.name}"] = {
+                "head": head_res.stdout.strip() if head_res.returncode == 0 else None,
+                "has_git": (repo_dir / ".git").exists(),
+                "worktree_files": files,
+            }
+    return repos
+
+
+def cmd_inspect(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    project_dir = Path(meta["project_dir"])
+    home_dir = Path(meta["home_dir"])
+    config_file = Path(meta["config_dir"]) / "skill-manager" / "config.json"
+    cache_repos = Path(meta["cache_dir"]) / "skill-manager" / "repos"
+
+    snapshot = {
+        "timestamp": datetime.now(UTC).isoformat(),
+        "run_id": run_id,
+        "project_config": read_json_or_none(project_dir / ".skill-manager.json"),
+        "project_links": inspect_links_dir(project_dir / ".agents" / "skills"),
+        "global_skills_config": read_json_or_none(home_dir / ".skill-manager.json"),
+        "global_links": inspect_links_dir(home_dir / ".agents" / "skills"),
+        "global_config": read_json_or_none(config_file),
+        "cached_repos": inspect_cache_repos(cache_repos),
+    }
+    output = json.dumps(snapshot, indent=2, ensure_ascii=False)
+    write_evidence(meta, args.evidence, output + "\n")
+    print(output)
+    return 0
+
+
+def cmd_push_upstream(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    if meta["mode"] != "offline":
+        raise SystemExit("push-upstream is only available in offline mode.")
+    owner, name = args.repo.split("/", 1)
+    work_dir = Path(meta["work_dir"]) / owner / name
+    if not work_dir.is_dir():
+        raise SystemExit(f"Seeded upstream repo not found: {args.repo}")
+
+    skill_rel = args.path or f"skills/{args.skill}"
+    skill_md = work_dir / skill_rel / "SKILL.md"
+    skill_md.parent.mkdir(parents=True, exist_ok=True)
+    skill_md.write_text(skill_md_text(args.skill, args.description), encoding="utf-8")
+
+    env = git_commit_env()
+    run_cmd(["git", "-C", str(work_dir), "add", "-A"], env=env)
+    run_cmd(["git", "-C", str(work_dir), "commit", "-m", f"add {args.skill}"], env=env)
+    run_cmd(["git", "-C", str(work_dir), "push", "origin", "main"], env=env)
+    head = run_cmd(["git", "-C", str(work_dir), "rev-parse", "HEAD"], env=env).stdout.strip()
+    print(json.dumps({"repo": args.repo, "skill": args.skill, "path": skill_rel, "commit": head}))
+    return 0
+
+
+def cmd_reset(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    kill_tmux_server(meta)
+
+    for key in ("project_dir", "config_dir", "cache_dir", "sessions_dir"):
+        target = Path(meta[key])
+        if target.exists():
+            shutil.rmtree(target)
+        target.mkdir(parents=True, exist_ok=True)
+
+    home_dir = Path(meta["home_dir"])
+    for item in (home_dir / ".skill-manager.json", home_dir / ".agents"):
+        if item.is_symlink() or item.is_file():
+            item.unlink()
+        elif item.is_dir():
+            shutil.rmtree(item)
+
+    if args.reseed and meta["mode"] == "offline":
+        for key in ("remotes_dir", "work_dir"):
+            target = Path(meta[key])
+            if target.exists():
+                shutil.rmtree(target)
+            target.mkdir(parents=True, exist_ok=True)
+        meta["seed_commits"] = seed_offline_remotes(
+            Path(meta["remotes_dir"]), Path(meta["work_dir"])
+        )
+        write_sandbox_gitconfig(home_dir, Path(meta["remotes_dir"]), meta["mode"])
+        save_meta(meta)
+
+    print(
+        json.dumps(
+            {
+                "reset": True,
+                "run_id": run_id,
+                "evidence_preserved": meta["evidence_dir"],
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_cleanup(args: argparse.Namespace) -> int:
+    run_id = resolve_run_id(args.run_id)
+    meta = load_meta(run_id)
+    sdir = Path(meta["sandbox_dir"]).resolve()
+    edir = Path(meta["evidence_dir"]).resolve()
+    if not sdir.is_relative_to(temp_root()) or not sdir.name.startswith(SANDBOX_DIR_PREFIX):
+        raise SystemExit(f"Refusing to remove unexpected path: {sdir}")
+    if edir.is_relative_to(sdir):
+        raise SystemExit(f"Refusing cleanup because evidence_dir sits inside sandbox_dir: {edir}")
+
+    kill_tmux_server(meta)
+    shutil.rmtree(sdir)
+    print(
+        json.dumps(
+            {
+                "cleaned": True,
+                "run_id": run_id,
+                "removed_sandbox": str(sdir),
+                "preserved_evidence": str(edir),
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="control-skill-manager",
+        description="Isolated verification harness for skill-manager (JSON track, Rich TTY track, TUI).",
+    )
+    parser.add_argument("--run-id", help="Verification instance ID (or VERIFY_SM_RUN_ID).")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p_init = sub.add_parser("init", help="Build workspace venv and initialize an isolated sandbox.")
+    p_init.add_argument("--mode", choices=("offline", "github"), default="offline")
+    p_init.add_argument(
+        "--evidence-dir", help="Evidence output directory (must sit outside sandbox)."
+    )
+    p_init.add_argument(
+        "--no-sync", action="store_true", help="Skip uv sync when .venv already exists."
+    )
+    p_init.set_defaults(func=cmd_init)
+
+    p_doc = sub.add_parser(
+        "doctor", help="Read-only readiness check for the verification instance."
+    )
+    p_doc.add_argument(
+        "--evidence", help="Relative path inside evidence_dir to save doctor report."
+    )
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_cli = sub.add_parser("cli", help="Run skill-manager non-interactively (JSON output track).")
+    p_cli.add_argument("--cwd", default="project", help="'project', 'home', or an absolute path.")
+    p_cli.add_argument("--no-color", action="store_true")
+    p_cli.add_argument(
+        "--evidence", help="Relative path inside evidence_dir to record command result."
+    )
+    p_cli.add_argument("command", nargs=argparse.REMAINDER)
+    p_cli.set_defaults(func=cmd_cli)
+
+    p_tty = sub.add_parser(
+        "tty-run", help="Run a non-interactive command in a tmux PTY (Human track)."
+    )
+    p_tty.add_argument("--cwd", default="project", help="'project', 'home', or an absolute path.")
+    p_tty.add_argument("--cols", type=int, default=120)
+    p_tty.add_argument("--rows", type=int, default=36)
+    p_tty.add_argument("--no-color", action="store_true")
+    p_tty.add_argument("--timeout", type=float, default=15.0)
+    p_tty.add_argument(
+        "--evidence", help="Relative path inside evidence_dir to save terminal output."
+    )
+    p_tty.add_argument("command", nargs=argparse.REMAINDER)
+    p_tty.set_defaults(func=cmd_tty_run)
+
+    p_start = sub.add_parser("tui-start", help="Launch an interactive skill-manager TUI in tmux.")
+    p_start.add_argument("--session", default="main")
+    p_start.add_argument("--cwd", default="project")
+    p_start.add_argument("--cols", type=int, default=120)
+    p_start.add_argument("--rows", type=int, default=36)
+    p_start.add_argument("--no-color", action="store_true")
+    p_start.add_argument("command", nargs=argparse.REMAINDER)
+    p_start.set_defaults(func=cmd_tui_start)
+
+    p_wait = sub.add_parser("tui-wait", help="Wait until substring appears in a tmux TUI session.")
+    p_wait.add_argument("--session", default="main")
+    p_wait.add_argument("--text", required=True)
+    p_wait.add_argument("--timeout", type=float, default=10.0)
+    p_wait.add_argument(
+        "--evidence", help="Relative path inside evidence_dir to save matched screen."
+    )
+    p_wait.set_defaults(func=cmd_tui_wait)
+
+    p_send = sub.add_parser("tui-send", help="Send keys or literal text to a tmux TUI session.")
+    p_send.add_argument("--session", default="main")
+    p_send.add_argument(
+        "--literal", action="store_true", help="Send text literally instead of key names."
+    )
+    p_send.add_argument("--delay", type=float, default=0.08, help="Delay in seconds between keys.")
+    p_send.add_argument("keys", nargs="+")
+    p_send.set_defaults(func=cmd_tui_send)
+
+    p_cap = sub.add_parser("tui-capture", help="Capture the current screen of a tmux TUI session.")
+    p_cap.add_argument("--session", default="main")
+    p_cap.add_argument("--full", action="store_true")
+    p_cap.add_argument(
+        "--evidence", help="Relative path inside evidence_dir to save screen capture."
+    )
+    p_cap.set_defaults(func=cmd_tui_capture)
+
+    p_exit = sub.add_parser(
+        "tui-wait-exit", help="Wait for TUI session exit, capture output, and close."
+    )
+    p_exit.add_argument("--session", default="main")
+    p_exit.add_argument("--timeout", type=float, default=15.0)
+    p_exit.add_argument(
+        "--evidence", help="Relative path inside evidence_dir to save final output."
+    )
+    p_exit.set_defaults(func=cmd_tui_wait_exit)
+
+    p_inspect = sub.add_parser(
+        "inspect", help="Read-only snapshot of sandbox declarations, symlinks, config, and cache."
+    )
+    p_inspect.add_argument("--evidence", help="Relative path inside evidence_dir to save snapshot.")
+    p_inspect.set_defaults(func=cmd_inspect)
+
+    p_push = sub.add_parser(
+        "push-upstream", help="Push a new skill commit to a seeded offline upstream."
+    )
+    p_push.add_argument("repo", help="Seeded owner/repo (e.g. acme/alpha).")
+    p_push.add_argument("skill", help="New skill name.")
+    p_push.add_argument("--path", help="Repo-relative path (default: skills/<skill>).")
+    p_push.add_argument("--description", default="Upstream added skill")
+    p_push.set_defaults(func=cmd_push_upstream)
+
+    p_reset = sub.add_parser(
+        "reset", help="Clear sandbox scope/cache/config while preserving evidence."
+    )
+    p_reset.add_argument(
+        "--reseed", action="store_true", help="Also recreate seeded offline bare repos."
+    )
+    p_reset.set_defaults(func=cmd_reset)
+
+    p_clean = sub.add_parser(
+        "cleanup", help="Kill this instance's tmux server and remove its sandbox."
+    )
+    p_clean.set_defaults(func=cmd_cleanup)
+
+    return parser
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

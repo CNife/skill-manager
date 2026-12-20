@@ -1,6 +1,7 @@
 .pi/
 .agents/skills/*
 !.agents/skills/e2e-happy-path/
+!.agents/skills/verify-skill-manager/
 
 # Python / uv
 __pycache__/

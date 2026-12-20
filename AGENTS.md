@@ -17,6 +17,7 @@
 
 ## 按需参考
 
-- 业务术语遵循 `GLOSSARY.md`（协作流程见 `docs/agents/domain.md`）。
-- 架构决策、组件边界与不变量以 `.ael/` 为准（`ael map` / `ael contract <file>` / `ael check --strict --depth`）。
-- Issue 管理与分类标签：`docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`（五个标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。
+- **真实用户表面验证**：改动功能、验收用户路径、排查回归或提交 PR 前需要留证时，按 `.agents/skills/verify-skill-manager/SKILL.md` 及 `features/` 驱动真实 CLI/TUI；应用行为变化后用 `maintain-verification-skill` 同步功能地图。
+- **业务术语**：遵循 `GLOSSARY.md`（协作流程见 `docs/agents/domain.md`）。
+- **架构与不变量**：以 `.ael/` 为准（`ael map` / `ael contract <file>` / `ael check --strict --depth`）。
+- **Issue 与分类标签**：`docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`（`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`）。
