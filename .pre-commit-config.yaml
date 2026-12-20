@@ -13,9 +13,10 @@ repos:
     rev: "0.9.22"
     hooks:
       - id: uv-lock
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.14.10
+  - repo: local
     hooks:
-      - id: ruff-format
-      - id: ruff-check
-        args: ["--fix"]
+      - id: just-check
+        name: just check
+        entry: just check
+        language: system
+        pass_filenames: false
