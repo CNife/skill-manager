@@ -648,6 +648,43 @@ def test_enable_marks_cross_scope_overlap_and_keeps_detail() -> None:
     assert "⊕ = also enabled globally, same source" in rendered.plain
 
 
+def test_enable_empty_state_is_one_sentence() -> None:
+    rendered = _render(render.render_enable, EnableResult())
+    assert rendered.lines == ["Nothing to enable."]
+
+
+def test_available_skills_empty_state_is_one_sentence() -> None:
+    rendered = _render(render.render_available_skills, AvailableSkillsResult(skills=[]))
+    assert rendered.lines == ["No skills found in cached sources."]
+
+
+def test_source_list_has_stable_section_title_and_columns() -> None:
+    result = SourceListResult(
+        sources=[
+            SourceStatus(
+                repo="tw93/Waza",
+                commit="0123456789abcdef0123456789abcdef01234567",
+                url="https://github.com/tw93/Waza.git",
+                cached=True,
+            ),
+            SourceStatus(
+                repo="other/Repo",
+                commit="",
+                url="https://github.com/other/Repo.git",
+                cached=False,
+            ),
+        ]
+    )
+    rendered = _render(render.render_source_list, result)
+    assert "registered sources" in rendered.lines
+    table = rendered.tables()[0]
+    assert table.header == ["repo", "HEAD", "status", "url"]
+    assert [row[:3] for row in table.rows] == [
+        ["tw93/Waza", "01234567", "cached"],
+        ["other/Repo", "-", "missing"],
+    ]
+
+
 def test_disable_reports_no_ops_without_a_check() -> None:
     result = DisableResult(
         outcomes=[
