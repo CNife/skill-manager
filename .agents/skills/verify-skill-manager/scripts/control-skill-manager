@@ -204,7 +204,13 @@ def resolve_cwd(meta: dict[str, Any], cwd_choice: str) -> Path:
         return Path(meta["project_dir"])
     if cwd_choice == "home":
         return Path(meta["home_dir"])
-    return Path(cwd_choice).resolve()
+    sandbox = Path(meta["sandbox_dir"]).resolve()
+    candidate = Path(cwd_choice).resolve()
+    if not candidate.is_relative_to(sandbox):
+        raise SystemExit(f"cwd escapes sandbox_dir: {cwd_choice}")
+    if not candidate.is_dir():
+        raise SystemExit(f"cwd does not exist: {cwd_choice}")
+    return candidate
 
 
 def write_evidence(meta: dict[str, Any], relpath: str | None, payload: str) -> Path | None:
@@ -736,7 +742,9 @@ def read_json_or_none(path: Path) -> Any:
         return {"raw": path.read_text(encoding="utf-8", errors="replace")}
 
 
-def inspect_cache_repos(cache_root: Path) -> dict[str, dict[str, Any]]:
+def inspect_cache_repos(
+    cache_root: Path, *, env: dict[str, str] | None = None
+) -> dict[str, dict[str, Any]]:
     if not cache_root.is_dir():
         return {}
     repos: dict[str, dict[str, Any]] = {}
@@ -746,7 +754,11 @@ def inspect_cache_repos(cache_root: Path) -> dict[str, dict[str, Any]]:
         for repo_dir in sorted(owner.iterdir(), key=lambda p: p.name):
             if not repo_dir.is_dir():
                 continue
-            head_res = run_cmd(["git", "-C", str(repo_dir), "rev-parse", "HEAD"], check=False)
+            head_res = run_cmd(
+                ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+                env=env,
+                check=False,
+            )
             files = sorted(
                 str(p.relative_to(repo_dir))
                 for p in repo_dir.rglob("*")
@@ -776,7 +788,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         "global_skills_config": read_json_or_none(home_dir / ".skill-manager.json"),
         "global_links": inspect_links_dir(home_dir / ".agents" / "skills"),
         "global_config": read_json_or_none(config_file),
-        "cached_repos": inspect_cache_repos(cache_repos),
+        "cached_repos": inspect_cache_repos(cache_repos, env=sandbox_env(meta)),
     }
     output = json.dumps(snapshot, indent=2, ensure_ascii=False)
     write_evidence(meta, args.evidence, output + "\n")
@@ -826,7 +838,9 @@ def cmd_reset(args: argparse.Namespace) -> int:
         elif item.is_dir():
             shutil.rmtree(item)
 
-    if args.reseed and meta["mode"] == "offline":
+    if args.reseed:
+        if meta["mode"] != "offline":
+            raise SystemExit("--reseed is only available in offline mode")
         for key in ("remotes_dir", "work_dir"):
             target = Path(meta[key])
             if target.exists():

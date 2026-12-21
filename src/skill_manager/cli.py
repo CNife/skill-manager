@@ -496,7 +496,7 @@ def _load_global_enabled_hint(
     For project scope: missing global file ≡ empty mapping, and an
     unreadable/malformed global declaration yields an empty mapping plus a
     soft ``global_config_error`` warning (command continues). Carrying the
-    repo lets callers tell same-source overlaps from cross-source conflicts.
+    tuple lets callers tell same-declaration overlaps from cross-scope conflicts.
     """
     if _is_global_scope(declaration_path):
         return None, []
@@ -561,7 +561,7 @@ def run_list(
     skill_statuses: list[SkillStatus] = []
     for skill in proj.skills:
         global_hit = global_names.get(skill.name) if global_names is not None else None
-        conflict = global_hit is not None and global_hit[0] != skill.repo
+        conflict = global_hit is not None and global_hit != (skill.repo, skill.path)
         skill_statuses.append(
             SkillStatus(
                 name=skill.name,
@@ -1506,7 +1506,7 @@ def _enable_apply_batch(
             )
             continue
         g = other_scope.get(skill_name) if other_scope is not None else None
-        if g is not None and g[0] != skill_repo:
+        if g is not None and g != (skill_repo, skill_path):
             failures.append(
                 _cross_scope_conflict(
                     skill_name, skill_repo, skill_path, g, global_scope=global_scope
@@ -1530,7 +1530,7 @@ def _enable_apply_batch(
             # A pre-existing overlap: same source is benign (⊕), a different
             # source is a cross-scope conflict (⚠) validation cannot reject
             # because it was declared before this run.
-            conflict = bool(hint and g is not None and g[0] != existing.repo)
+            conflict = bool(hint and g is not None and g != (existing.repo, existing.path))
             outcomes.append(
                 EnableOutcome(
                     action="already_enabled",
@@ -1798,13 +1798,13 @@ def _build_board(
     declared_by_path = {(skill.repo, skill.path): skill for skill in declarations.skills}
     other_is_project = scope == "global"
 
-    def overlap(skill_repo: str, name: str) -> tuple[bool, bool]:
+    def overlap(skill_repo: str, skill_path: str, name: str) -> tuple[bool, bool]:
         if other_scope is None:
             return False, False
         hit = other_scope.get(name)
         if hit is None:
             return False, False
-        return True, hit[0] != skill_repo
+        return True, hit != (skill_repo, skill_path)
 
     def row(
         name: str,
@@ -1815,7 +1815,7 @@ def _build_board(
         *,
         available: bool,
     ) -> BoardRow:
-        globally, conflict = overlap(repo, declaration.name if declaration else name)
+        globally, conflict = overlap(repo, path, declaration.name if declaration else name)
         return BoardRow(
             name=declaration.name if declaration else name,
             repo=repo,
@@ -1927,7 +1927,7 @@ def _reject_cross_scope(
             ref.name, ref.repo, ref.path, other_scope[ref.name], global_scope=global_scope
         )
         for ref in batch.enable
-        if ref.name in other_scope and other_scope[ref.name][0] != ref.repo
+        if ref.name in other_scope and other_scope[ref.name] != (ref.repo, ref.path)
     ]
     if failures:
         raise NotFoundError("; ".join(failures))
