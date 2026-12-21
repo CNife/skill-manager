@@ -1,39 +1,20 @@
 # Issue tracker: GitHub
 
-Issues and PRDs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
+本仓库的 issue 与 PRD 存放在 GitHub issues，使用 `gh` CLI 操作。
 
 ## Conventions
 
-- **Create an issue**: `gh issue create --title "..." --body "..."`. Use a heredoc for multi-line bodies.
-- **Read an issue**: `gh issue view <number> --comments`, filtering comments by `jq` and also fetching labels.
-- **List issues**: `gh issue list --state open --json number,title,body,labels,comments --jq '[.[] | {number, title, body, labels: [.labels[].name], comments: [.comments[].body]}]'` with appropriate `--label` and `--state` filters.
-- **Comment on an issue**: `gh issue comment <number> --body "..."`
-- **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
-- **Close**: `gh issue close <number> --comment "..."`
-
-## Pull requests as a triage surface
-
-**PRs as a request surface: no.** _(Flip to `yes` if external PRs are treated as feature requests; `/triage` reads this flag.)_
-
-If flipped to `yes`, PRs use the `gh pr` equivalents of the issue commands above, scoped to external authors (`CONTRIBUTOR` / `FIRST_TIME_CONTRIBUTOR` / `NONE`).
-
-GitHub shares one number space across issues and PRs — resolve a bare `#42` with `gh pr view 42`, falling back to `gh issue view 42`.
-
-## When a skill says "publish to the issue tracker"
-
-Create a GitHub issue.
-
-## When a skill says "fetch the relevant ticket"
-
-Run `gh issue view <number> --comments`.
+- **PRs as a request surface: no.**（外部 PR 是否视为需求由该开关控制，`/triage` 读取。）
+- GitHub issues 与 PR 共用编号空间：遇到裸 `#42` 先用 `gh pr view 42`，失败再回退 `gh issue view 42`。
+- 技能措辞「publish to the issue tracker」意为创建 GitHub issue；「fetch the relevant ticket」意为读取该 issue 及其评论。
 
 ## Wayfinding operations
 
-Used by `/wayfinder`. The **map** is a single issue with **child** issues as tickets.
+供 `/wayfinder` 使用：**map** 是一个 issue，**child** issue 是它的 ticket。
 
-- **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
-- **Child ticket**: an issue linked to the map as a GitHub sub-issue (`gh api` on the sub-issues endpoint). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
-- **Blocking**: GitHub's **native issue dependencies** — the canonical, UI-visible representation. Add an edge with `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`, where `<blocker-db-id>` is the blocker's numeric **database id** (`gh api repos/<owner>/<repo>/issues/<n> --jq .id`, _not_ the `#number` or `node_id`). GitHub reports `issue_dependencies_summary.blocked_by` (open blockers only — the live gate). Where dependencies aren't available, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is unblocked when every blocker is closed.
-- **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
-- **Claim**: `gh issue edit <n> --add-assignee @me` — the session's first write.
-- **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
+- **Map**：单个 issue，标签 `wayfinder:map`，正文承载 Notes / Decisions-so-far / Fog。
+- **Child ticket**：作为 map 的 GitHub sub-issue 关联；未启用 sub-issues 时，在 map 正文用 task list 链接，并在 child 正文顶部写 `Part of #<map>`。标签使用 `wayfinder:<type>`（`research`/`prototype`/`grilling`/`task`）；认领后分配给驱动开发者。
+- **Blocking**：使用 GitHub native issue dependencies 作为规范表示；添加边时 `issue_id` 必须是 blocker 的 numeric database id（`gh api repos/<owner>/<repo>/issues/<n> --jq .id`），不是 `#number` 或 `node_id`。`issue_dependencies_summary.blocked_by` 只统计开放 blocker，作为实时闸门；不可用依赖时回退到 child 正文顶部的 `Blocked by: #<n>` 行。所有 blocker 关闭后 ticket 解锁。
+- **Frontier query**：列出 map 的开放 children（sub-issues 或 task list），排除仍有开放 blocker 或有 assignee 的项；按 map 顺序取第一个。
+- **Claim**：给 issue 分配当前用户，作为该 session 的首次写入。
+- **Resolve**：在 issue 评论答案、关闭 issue，并把上下文指针（要点与链接）追加到 map 的 Decisions-so-far。

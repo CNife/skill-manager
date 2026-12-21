@@ -1,42 +1,31 @@
 # Dual scope and doctor
 
-双作用域模型用 `--global` 在用户主目录（`~/.skill-manager.json`、`~/.agents/skills/`）复用与项目一致的声明和链接机制，共享源缓存并区分良性同源重叠（`⊕`）与跨源冲突（`⚠`）；`doctor` 提供离线只读全景诊断，一次检查两个作用域与缓存一致性。
+双作用域模型用 `--global` 在用户主目录复用与项目一致的声明和链接机制，共享源缓存；同名同 `(repo, path)` 为良性重叠（`⊕`），不同 repo 或 path 为冲突（`⚠`）。`doctor` 提供离线只读全景诊断。
 
 ## Sub-features
 
-- `global-scope-and-hoist` `--global` 可置于子命令前或后，读写 `$HOME/.skill-manager.json` 与 `$HOME/.agents/skills/`。
-- `cross-scope-benign-overlap` 项目与全局声明同名同源技能时，`list` 标 `⊕`、JSON `enabled_globally: true`，无报错。
-- `cross-scope-conflict-reject` 从不同源启用另一个作用域已启用的同名技能时，`enable` 在两个方向均退出码 `1` 并给出解决命令提示。
-- `home-cwd-is-global` 在 `$HOME` 目录不带 `--global` 运行等同于全局作用域，不产生 `enabled_globally` 字段或自冲突。
-- `doctor-panoramic-checks` `doctor` 拒绝 `--global`（退出码 `2`），离线检出 `unlinked`、`broken_link`、`orphan_link`、`head_drift` 与 `cross_scope_conflict`。
+`global-scope-and-hoist`、`cross-scope-benign-overlap`、`cross-scope-conflict-reject`、`home-cwd-is-global`、`doctor-panoramic-checks`。
 
 ## How to get to it (user POV)
 
-- 全局操作：`skill-manager --global enable|disable|sync|list` 或 `skill-manager list --global`（支持子命令后置 `--global`）。
-- 全局看板：`skill-manager --global`。
-- 在 `$HOME` 运行 `skill-manager list` / `sync`。
-- 全景诊断：`skill-manager doctor`（TTY 看分节汇总表，管道得 JSON）。
+`skill-manager --global enable|disable|sync|list`（`--global` 可后置）、`skill-manager --global` 全局看板、在 `$HOME` 直接运行，以及 `skill-manager doctor`。
 
 ## Driving it with control-skill-manager
 
 Preconditions:
 
 - 已运行 `"$H" init`（`--mode offline`）且 `"$H" doctor` 返回 `"ok": true`。
-- 沙箱已缓存 `acme/alpha` 与 `acme/beta`，且项目与全局均无声明（若此前有状态，先运行 `"$H" reset --reseed` 再 `source add` 两个源）。
-- 已知 `SANDBOX="/tmp/skill-manager-verify-$VERIFY_SM_RUN_ID"`。
+- 缓存已含 `acme/alpha` 与 `acme/beta`，项目与全局声明为空；`SANDBOX="/tmp/skill-manager-verify-$VERIFY_SM_RUN_ID"`。
 
-- **全局启用并验证 `--global` 位置提升。** 运行 `"$H" cli --evidence dual-scope-and-doctor/global-enable.json -- enable --global acme/alpha shared`。退出码 `0`。运行 `"$H" cli --evidence dual-scope-and-doctor/global-list.json -- list --global`，JSON 含 `shared`（`"link":"linked"`）且**不包含** `enabled_globally` 键。在 `$HOME` 运行 `"$H" cli --cwd home --evidence dual-scope-and-doctor/home-cwd-list.json -- list`，输出与 `--global list` 一致。
-- **验证同源良性重叠（`⊕`）。** 在项目作用域启用同一源的 `shared`：`"$H" cli --evidence dual-scope-and-doctor/project-overlap-enable.json -- enable acme/alpha shared`。退出码 `0`，JSON 含 `"enabled_globally":true`。运行 `"$H" tty-run --evidence dual-scope-and-doctor/project-list-overlap-tty.txt -- list`，`global` 列显示 `⊕` 且表尾含图例 `⊕ = also enabled globally, same source`。
-- **验证跨源冲突拒绝（双向）。** 运行 `"$H" cli -- disable shared`，再在项目作用域尝试从 `acme/beta` 启用 `shared`：`"$H" cli --evidence dual-scope-and-doctor/conflict-proj.json -- enable acme/beta shared`。退出码 `1`，错误消息提示 `skill-manager --global disable shared`。反向验证：依次运行 `"$H" cli -- --global disable shared`、`"$H" cli -- enable acme/beta shared` 与 `"$H" cli --evidence dual-scope-and-doctor/conflict-global.json -- --global enable acme/alpha shared`。退出码 `1`，错误消息提示 `skill-manager disable shared`。
-- **验证全局看板反向跨作用域标记。** 启动 `"$H" tui-start --session gboard -- --global`，等待 `"$H" tui-wait --session gboard --text "Skills (global scope)"`，捕获 `"$H" tui-capture --session gboard --evidence dual-scope-and-doctor/global-board.txt`，确认可见 `⚠ shared`（`acme/alpha` 组）与 `⊕ shared`（`acme/beta` 组）；发 `C-c` 并用 `"$H" tui-wait-exit --session gboard --evidence dual-scope-and-doctor/global-board-exit.txt` 关闭 session（预期退出码 `1`，输出含 `Cancelled.`）。
-- **验证 `doctor --global` 被拒。** 运行 `"$H" cli --evidence dual-scope-and-doctor/doctor-global-reject.json -- doctor --global`。退出码 `2`，JSON `error.code` 为 `"usage_error"`。
-- **验证预存跨源冲突的 `list` 双轨告警与 `doctor` 全景 5 类异常。** 向 `"$SANDBOX/home/.skill-manager.json"` 手工写入冲突声明 `{"skills":[{"name":"shared","repo":"acme/alpha","path":"skills/shared"}]}`（与项目已启用的 `acme/beta` `shared` 形成预存冲突）。先运行 `"$H" cli --evidence dual-scope-and-doctor/conflict-preexisting-list.json -- list` 与 `"$H" tty-run --evidence dual-scope-and-doctor/conflict-preexisting-list-tty.txt -- list`，两者退出码均为 `0`：JSON 轨技能条目含 `"enabled_globally":true` 与 `"global_conflict":true` 且顶层含 `warnings: [{"code":"global_conflict",...}]`，Human 轨输出 `Warning:`、`global` 列标 `⚠` 与双符号图例。再向 `"$SANDBOX/project/.skill-manager.json"` 写入 `{"skills":[{"name":"shared","repo":"acme/beta","path":"skills/shared"},{"name":"read","repo":"acme/alpha","path":"skills/read"},{"name":"write","repo":"acme/alpha","path":"skills/write"}]}`，在项目 `.agents/skills/` 构造断链 `ln -s "$SANDBOX/cache/skill-manager/repos/acme/alpha/skills/nonexistent" "$SANDBOX/project/.agents/skills/read"`（`broken_link`）与孤立链接 `ln -s "$SANDBOX/cache/skill-manager/repos/acme/alpha/skills/read" "$SANDBOX/project/.agents/skills/orphan-read"`（`orphan_link`），并通过 `"$H" push-upstream acme/alpha extra-doc --description "Trigger head drift"` 与沙箱隔离拉取 `HOME="$SANDBOX/home" XDG_CONFIG_HOME="$SANDBOX/config" GIT_CONFIG_NOSYSTEM=1 env -u GIT_CONFIG_GLOBAL git -C "$SANDBOX/cache/skill-manager/repos/acme/alpha" pull --quiet --ff-only` 制造缓存前移（`head_drift`；此时项目 `write` 与全局 `shared` 同时触发不同修复命令的 `unlinked`）。运行 `"$H" inspect --evidence dual-scope-and-doctor/before-doctor-state.json`、`"$H" cli --evidence dual-scope-and-doctor/doctor-problems.json -- doctor` 与 `"$H" tty-run --evidence dual-scope-and-doctor/doctor-problems-tty.txt -- doctor`。两者退出码 `0`；JSON `data.problems` 同时包含 `cross_scope_conflict`、`unlinked`（项目与全局各 1 条）、`broken_link`、`orphan_link` 与 `head_drift`；Human 输出按问题数从高到低分节，其中首节 `unlinked  (2)` 因存在多种修复方案渲染三列表（`scope`/`detail`/`fix`，无表尾 `fix:`），其余单方案分节为两列表并带表尾 `fix:` 建议。
-- **第二视角核验诊断只读。** 运行 `"$H" inspect --evidence dual-scope-and-doctor/after-doctor-state.json`，对照 `before-doctor-state.json`（除 `timestamp` 外完全一致），确认 `doctor` 未修改任何声明、链接或缓存文件。
+- **全局启用与位置提升。** 运行 `enable --global acme/alpha shared`，再运行 `list --global` 与 `"$H" cli --cwd home -- list` 对比一致，确认全局轨不含 `enabled_globally`。
+- **良性重叠与跨源冲突。** 项目作用域启用同源同路径 `shared`，确认 JSON `enabled_globally: true`、Human 轨标 `⊕`。随后尝试项目从 `acme/beta` 启用 `shared`，确认退出 1 且提示全局禁用命令；反向从全局启用 `acme/alpha` 的 `shared` 也被拒并提示项目禁用命令。
+- **全局看板反向标记。** 运行 `tui-start --session gboard -- --global`，确认可见 `Skills (global scope)` 与 `⚠ shared`/`⊕ shared`，`C-c` 取消退出 1。
+- **`doctor --global` 拒绝。** 运行 `"$H" cli --evidence dual-scope-and-doctor/doctor-global-reject.json -- doctor --global`，确认退出 2 的用法错误。
+- **预存冲突、双轨告警与五类诊断。** 向沙箱全局声明手工写入与项目不同源的 `shared`，运行 `list` 双轨，确认 JSON `enabled_globally`/`global_conflict` 与顶层 `warnings`、Human `Warning:` 与 `⚠` 图例。再构造 `unlinked`、`broken_link`、`orphan_link` 与 `head_drift`，运行 `doctor`，确认五个问题码均出现且只读（前后 `inspect` 除 `timestamp` 外一致）。
 
 ## Gotchas
 
-- `doctor` 即使检出问题也返回退出码 `0`（属于只读诊断报告，不是执行失败）；断言是否有问题必须检查 JSON `data.problems` 长度或 Human 文本是否输出 `No problems found.`。
-- `doctor --global` 因 `--global` 被根命令参数提升后传入，在 `doctor` 内判定为 `UsageError` 并返回退出码 `2`；在非 TTY 下同样输出单行 JSON 错误包。
-- 反向跨源冲突检查（`--global enable`）只检查当前工作目录所在项目，不扫描磁盘上其他项目目录。
-- 预存的跨源冲突（手工编辑 `.skill-manager.json` 造成）不会让 `list` 或 `sync` 硬失败，而是在 `list` 中标 `⚠`、在 JSON 技能条目附带 `"global_conflict":true` 与顶层 `warnings: [{"code":"global_conflict",...}]`。
-- 制造 `head_drift` 时使用了 `push-upstream` 且手动拉取缓存时必须同时传入沙箱 `HOME="$SANDBOX/home"`、`XDG_CONFIG_HOME="$SANDBOX/config"`、`GIT_CONFIG_NOSYSTEM=1` 并清除 `GIT_CONFIG_GLOBAL`，以隔离宿主机 Git 配置并命中本地 `insteadOf`；后续复跑其他功能前须运行 `"$H" reset --reseed`。
+- `doctor` 即使检出问题也退出 0；判定问题看 `data.problems` 或 Human 输出是否 `No problems found.`。
+- 预存跨作用域冲突不会让 `list`/`sync` 硬失败，只在 `list` 告警；`enable` 与看板提交会拒绝新增冲突。
+- 反向跨源冲突检查只检查当前 cwd 项目，不扫描磁盘上其他项目。
+- 构造 `head_drift` 手动拉取缓存时须同时隔离沙箱 `HOME`、`XDG_CONFIG_HOME`、`GIT_CONFIG_NOSYSTEM=1` 并清除 `GIT_CONFIG_GLOBAL`，以命中本地 `insteadOf`。后续复跑其他功能前须 `"$H" reset --reseed`。

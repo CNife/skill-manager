@@ -6,63 +6,26 @@ disable-model-invocation: true
 
 # E2E happy-path test for skill-manager
 
-Verify skill-manager's **correct path** end to end: a declared skill is cloned from a real public GitHub repo, linked into `.agents/skills/`, and its `SKILL.md` stays readable. The test object is skill-manager itself.
-
-The split is fixed: a bash **script** runs the deterministic flow (isolate, declare, sync) and emits a **manifest**; you, the agent, do the orchestration, assertions, and human-readable verdict.
+验证正确路径：公开 fixture 中的技能被克隆到缓存、符号链接进 `.agents/skills/`，且 `SKILL.md` 可读。bash 脚本只跑确定性流程并输出 manifest；agent 负责编排、断言与裁决。
 
 ## Preconditions
 
-- Run from the **skill-manager repo root** (cwd = repo root). The script path below is relative to it.
-- `skill-manager` is installed and on PATH.
-- GitHub is reachable for anonymous HTTPS clone (the fixture repo is public).
+- 在 skill-manager 仓库根目录运行。
+- `skill-manager` 已安装并在 PATH 上。
+- 可匿名 HTTPS 访问 GitHub（fixture 为公开仓库）。
 
 ## Steps
 
-### 1. Run setup + sync
-
-Execute the script and capture the full stdout and exit code. It builds an isolated tree, redirects XDG, writes the fixture declaration, and runs `skill-manager sync`. It prints `skill-manager sync` output followed by exactly one `E2E_MANIFEST {...}` line on exit.
-
-```bash
-.agents/skills/e2e-happy-path/scripts/e2e-setup-sync.sh
-```
-
-**Completion criterion**: you hold the script's exit code and full stdout, and the `E2E_MANIFEST {...}` line is present in it.
-
-### 2. Route on exit code
-
-- **Non-zero exit**: an **infra failure** — setup or sync broke. Grep the `E2E_MANIFEST` line for `root` (preserve that tmpdir for triage), read sync's error (the `{"ok":false,...}` envelope on stdout, or stderr from the script itself), and go straight to the verdict.
-- **Zero exit**: sync succeeded; continue to assertion.
-
-**Completion criterion**: you have routed to exactly one path — infra failure (verdict) or sync success (assertion).
-
-### 3. Parse the manifest
-
-From the `E2E_MANIFEST {...}` line, parse the JSON and take four paths: `root`, `project_dir`, `xdg_config_home`, `xdg_cache_home`.
-
-```bash
-grep '^E2E_MANIFEST ' <<<"$STDOUT" | sed 's/^E2E_MANIFEST //'
-```
-
-**Completion criterion**: all four paths are non-empty.
-
-### 4. Run the thorough gate
-
-Assert all five points below. Each records pass/fail with evidence. **Run every point to the end even if an earlier one fails** - the gate is exhaustive so nothing is under-reported; one fail makes the whole run fail, but the rest still execute.
-
-Let `REPO=CNife/skill-manager-e2e-fixture` and `CACHE=$xdg_cache_home/skill-manager/repos/$REPO`.
-
-1. **Symlink valid**: `$project_dir/.agents/skills/e2e-fixture` is a symlink whose resolved target equals `$CACHE`.
-2. **SKILL.md readable**: reading `SKILL.md` through that symlink, its first line is `---`.
-3. **Ledger HEAD consistent**: in `$xdg_config_home/skill-manager/config.json`, `sources["CNife/skill-manager-e2e-fixture"].commit` equals `git -C "$CACHE" rev-parse HEAD` (compare the two live values).
-4. **Clone happened**: `$CACHE/.git` exists.
-5. **sync output**: script stdout (captured, so not a TTY) carries sync's JSON envelope — `{"ok":true,...}` with `"repo":"CNife/skill-manager-e2e-fixture"` / `"action":"cloned"` under `data.sources`, and `"name":"e2e-fixture"` / `"action":"created"` under `data.links`.
-
-**Completion criterion**: every one of the five points has been asserted and carries a pass/fail plus evidence.
-
-### 5. Verdict
-
-- **All five pass**: verdict is **PASS**; you may delete `$root`.
-- **Any fail**: verdict is **FAIL**; list each failing point with its evidence, and **preserve `$root`** for triage, stating the path in the verdict.
-- **Infra failure** (step 2): verdict is **FAIL (infra)**; summarize the error output and state `$root`, preserving it.
-
-**Completion criterion**: a single unambiguous PASS or FAIL verdict has been emitted, and on any FAIL the `$root` path is stated and the tmpdir preserved.
+1. 运行脚本并保存完整 stdout 与退出码：
+   ```bash
+   .agents/skills/e2e-happy-path/scripts/e2e-setup-sync.sh
+   ```
+   成功时 stdout 会以唯一一行 `E2E_MANIFEST {...}` 结束。
+2. 非零退出视为 infra failure：保留 manifest 中的 `root`，汇总 stderr 或 JSON 错误包，直接按第 4 步给出 FAIL (infra)。
+3. 从 `E2E_MANIFEST` 解析 `root`、`project_dir`、`xdg_config_home`、`xdg_cache_home`，全部断言以下五点（即使前面失败也继续跑完）：
+   1. `$project_dir/.agents/skills/e2e-fixture` 是指向缓存 `$xdg_cache_home/skill-manager/repos/CNife/skill-manager-e2e-fixture` 的符号链接。
+   2. 通过该链接读取 `SKILL.md`，首行为 `---`。
+   3. `config.json` 中 `sources["CNife/skill-manager-e2e-fixture"].commit` 等于缓存仓库 `HEAD`。
+   4. 缓存仓库含 `.git`。
+   5. sync 输出为 `{"ok":true,...}`，且 `data.sources` 报告 `cloned`、`data.links` 报告 `e2e-fixture` 为 `created`。
+4. 裁决：五点全过输出 **PASS** 并删除 `$root`；任一失败输出 **FAIL**，逐项列出证据并保留 `$root`；infra failure 输出 **FAIL (infra)** 并保留 `$root`。

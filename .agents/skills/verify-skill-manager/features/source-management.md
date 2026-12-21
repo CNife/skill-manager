@@ -1,44 +1,31 @@
 # Source management
 
-源仓库管理让用户把远端 Git 仓库注册并稀疏克隆到共享缓存、按默认或 `--all` 规则发现可用技能、拉取上游新增提交并更新切片，以及移除不再需要的源仓库。
+源仓库注册进共享缓存后按物化集合稀疏克隆，支持发现可用技能、拉取上游更新、移除源并验证真实 GitHub 远端路径。
 
 ## Sub-features
 
-- `source-add-sparse` 克隆含多技能的仓库并仅物化技能目录与根文件，排除非技能目录。
-- `source-add-root-full` 克隆根目录含 `SKILL.md` 的仓库并物化整棵树（含技能资产目录）。
-- `source-list` 在 JSON 轨列出已注册源的 `repo`、40 位 `commit` 与 `url`（不含缓存状态），在 Human TTY 轨渲染 8 位 `HEAD` 与 `cached`/`missing` 状态表。
-- `source-available-filter` 默认跳过点目录和 `metadata.internal: true` 技能，`--all` 放宽发现。
-- `source-update-upstream` 从上游拉取新提交，更新 `config.json` HEAD 并将新技能目录加入稀疏切片。
-- `source-remove` 删除缓存与全局配置记录，在仍被声明引用时输出告警。
-- `source-github-live` 在 `--mode github` 下通过真实 HTTPS 匿名克隆 `CNife/skill-manager-e2e-fixture`。
+`source-add-sparse`、`source-add-root-full`、`source-list`、`source-available-filter`、`source-update-upstream`、`source-remove`、`source-github-live`。
 
 ## How to get to it (user POV)
 
-- 在终端运行 `skill-manager source add <owner/repo>`。
-- 在终端运行 `skill-manager source list`。
-- 在终端运行 `skill-manager source available-skills [owner/repo] [--all]`。
-- 在终端运行 `skill-manager source update [owner/repo]`。
-- 在终端运行 `skill-manager source remove <owner/repo>`。
+终端运行 `skill-manager source add|list|available-skills|update|remove` 对应子命令。
 
 ## Driving it with control-skill-manager
 
 Preconditions:
 
 - 已运行 `"$H" init`（默认 `--mode offline`）且 `"$H" doctor` 返回 `"ok": true`。
-- 沙箱缓存与配置为空（若此前跑过其他功能，先运行 `"$H" reset --reseed`）。
+- 沙箱缓存与配置为空（跑过其他功能先 `"$H" reset --reseed`）。
 
-- **添加多技能源并验证幂等。** 运行 `"$H" cli --evidence source-management/add-alpha.json -- source add acme/alpha`。退出码 `0`，JSON 含 `"action":"added"`、`"repo":"acme/alpha"` 与 40 位 `"commit"`。再次运行 `"$H" cli --evidence source-management/add-alpha-again.json -- source add acme/alpha`，退出码 `0` 且 `"action":"already_exists"`。
-- **添加整仓根技能源。** 运行 `"$H" cli --evidence source-management/add-root.json -- source add acme/root-only`。退出码 `0`，JSON 含 `"action":"added"`。
-- **核验稀疏切片与整仓物化。** 运行 `"$H" inspect --evidence source-management/after-add-state.json`。在 `cached_repos["acme/alpha"].worktree_files` 中存在 `README.md`、`skills/read/SKILL.md`、`.hidden/secret/SKILL.md`、`skills/internal-tool/SKILL.md`，不存在 `docs/notes.txt`；在 `cached_repos["acme/root-only"].worktree_files` 中同时存在 `SKILL.md` 与 `assets/guide.txt`。
-- **对比默认与 `--all` 技能发现。** 运行 `"$H" cli --evidence source-management/available-default.json -- source available-skills acme/alpha`，返回 `read`、`shared`、`write` 三项，不含 `secret` 与 `internal-tool`。再运行 `"$H" cli --evidence source-management/available-all.json -- source available-skills acme/alpha --all`，额外出现 `secret`（`.hidden/secret`）与 `internal-tool`（`skills/internal-tool`）。
-- **核验 `source list` JSON 与 Human 双轨输出。** 运行 `"$H" cli --evidence source-management/source-list-json.json -- source list`，退出码 `0`，`data.sources` 含 `acme/alpha` 与 `acme/root-only`，每项键为 `repo`、40 位 `commit` 与 `url`（无 `cached` 键）。再运行 `"$H" tty-run --evidence source-management/source-list-tty.txt -- source list`，退出码 `0`，输出含 `registered sources` 标题、`repo`/`HEAD`/`status`/`url` 表头与两行 `cached` 状态。
-- **推送上游新提交并更新源。** 运行 `"$H" push-upstream acme/alpha audit --description "Audit dependencies"` 获取新提交哈希，再运行 `"$H" cli --evidence source-management/update-alpha.json -- source update acme/alpha`。退出码 `0`，JSON `data.updates[0]` 含 `"action":"updated"`、旧 `old_commit` 与新 `commit`/`new_commit`。随后运行 `"$H" cli --evidence source-management/available-after-update.json -- source available-skills acme/alpha` 确认出现 `audit`，运行 `"$H" inspect --evidence source-management/after-update-state.json` 核对 `global_config.sources["acme/alpha"].commit` 等于 `cached_repos["acme/alpha"].head` 且 `worktree_files` 新增 `skills/audit/SKILL.md`（仍不含 `docs/notes.txt`），再运行 `"$H" tty-run --evidence source-management/update-alpha-noop-tty.txt -- source update acme/alpha` 核验 Human 轨流式结果行含 `acme/alpha` 与 `up-to-date`。
-- **移除未引用与仍被引用的源并验证清理与告警。** 运行 `"$H" cli --evidence source-management/remove-root.json -- source remove acme/root-only`。退出码 `0` 且 `"action":"removed"`。运行 `"$H" inspect --evidence source-management/after-remove-state.json`，`global_config.sources` 与 `cached_repos` 均不再包含 `acme/root-only`。再运行 `"$H" cli -- enable acme/alpha read` 与 `"$H" tty-run --evidence source-management/remove-alpha-referenced-tty.txt -- source remove acme/alpha`，退出码 `0`，输出同时包含 `Warning: 'acme/alpha' still referenced by: project` 与 `acme/alpha` `removed`；运行 `"$H" inspect --evidence source-management/after-remove-alpha-state.json` 确认 `acme/alpha` 缓存与注册记录已删而项目声明仍保留。
-- **真实 GitHub 远端路径（需外网，单独实例）。** 设新 `VERIFY_SM_RUN_ID="live-$(date +%s)"`，运行 `"$H" init --mode github --no-sync`、`"$H" doctor`、`"$H" cli --evidence source-management/github-add.json -- source add CNife/skill-manager-e2e-fixture` 与 `"$H" inspect --evidence source-management/github-state.json`。退出码 `0`，`cached_repos["CNife/skill-manager-e2e-fixture"].has_git` 为 `true` 且 `worktree_files` 含 `SKILL.md`；结束后对该实例执行 `"$H" cleanup`。
+- **添加、幂等与整仓根技能。** 运行 `"$H" cli --evidence source-management/add-alpha.json -- source add acme/alpha`，重复一次后添加 `acme/root-only`；断言 action 为 `added`/`already_exists`。运行 `"$H" inspect --evidence source-management/after-add-state.json`，确认 `acme/alpha` 物化技能目录与根文件、排除 `docs/notes.txt`，`acme/root-only` 物化整树含 `assets/guide.txt`。
+- **发现过滤。** 运行 `"$H" cli --evidence source-management/available-default.json -- source available-skills acme/alpha`，再加 `--all` 运行 `available-all.json`；确认默认跳过点目录与内部技能，`--all` 纳入它们。
+- **列表双轨。** 运行 `"$H" cli --evidence source-management/source-list-json.json -- source list` 与 `"$H" tty-run --evidence source-management/source-list-tty.txt -- source list`；确认 JSON 仅含 `repo`/`commit`/`url`，Human 表格含 `HEAD`/`status`。
+- **更新与移除。** 运行 `"$H" push-upstream acme/alpha audit --description "Audit dependencies"`，再运行 `"$H" cli --evidence source-management/update-alpha.json -- source update acme/alpha` 与 `available-skills`；确认新增 `audit`、`config.json` HEAD 等于缓存 HEAD 且新目录进入切片。随后 `source remove acme/root-only` 核对缓存/注册清理；对仍被引用的源运行 `source remove acme/alpha`，确认 Human 输出引用告警且项目声明保留。
+- **真实 GitHub 远端。** 另起 `VERIFY_SM_RUN_ID`，运行 `"$H" init --mode github --no-sync`、`"$H" doctor`、`"$H" cli --evidence source-management/github-add.json -- source add CNife/skill-manager-e2e-fixture` 与 `"$H" inspect --evidence source-management/github-state.json`；确认缓存含 `.git` 与 `SKILL.md`，结束后 `"$H" cleanup`。
 
 ## Gotchas
 
-- `offline` 模式的 `acme/*` 通过沙箱 `$HOME/.gitconfig` 的 `insteadOf` 指向本地 `file://` bare 仓库，跳过 DNS/TLS 与 GitHub HTTPS 协商；只跑完 offline 路径不能把 `source-github-live` 标为已验证。
-- 稀疏切片在磁盘上故意保留 `.hidden/secret` 与 `skills/internal-tool`（物化集合不做隐藏/内部过滤），过滤只发生在 `available-skills` 与 `enable` 的扫描层。
-- 若使用 `push-upstream` 修改了本地上游仓库，下一条依赖初始 commit 的验证前必须运行 `"$H" reset --reseed`。
-- 对仍被项目或全局声明引用的源运行 `source remove` 在 Human TTY 轨会在 stderr 打印 `Warning:`，但不会自动删除声明文件；此时 `list` 与 `doctor` 会暴露缺失缓存。
+- `offline` 模式通过本地 `file://` bare 仓库与 `insteadOf` 替身跳过 DNS/TLS 与 GitHub HTTPS 协商；这些网络环节须在 `--mode github` 实测。
+- 缓存故意物化隐藏与内部技能目录；过滤只发生在 `available-skills`/`enable` 扫描层。
+- `push-upstream` 推进本地上游后，后续依赖初始提交的配方须先 `"$H" reset --reseed`。
+- 对仍被声明的源运行 `source remove` 不删除声明，会留下缺失缓存并由 `list`/`doctor` 暴露。
