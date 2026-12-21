@@ -106,6 +106,115 @@ def test_run_sync_idempotent(tmp_path: Path, make_source_repo) -> None:
     assert (skills_dir / "read").is_symlink()
 
 
+def test_run_sync_prunes_removed_managed_skills_and_preserves_external(
+    tmp_path: Path, make_source_repo
+) -> None:
+    repo = make_source_repo(
+        "waza",
+        {"skills/read": skill_md("read"), "skills/write": skill_md("write")},
+    )
+    url = f"file://{repo}"
+    project = tmp_path / "proj"
+    project.mkdir()
+    _write_config(
+        project,
+        [
+            {"name": "read", "repo": "tw93/Waza", "path": "skills/read"},
+            {"name": "write", "repo": "tw93/Waza", "path": "skills/write"},
+        ],
+    )
+    cache = tmp_path / "repos"
+    gconfig = tmp_path / "config.json"
+    skills_dir = project / ".agents" / "skills"
+    run_sync(
+        project / ".skill-manager.json", gconfig, cache, skills_dir, url_resolver=lambda r: url
+    )
+
+    external_target = tmp_path / "user-skill"
+    external_target.mkdir()
+    (skills_dir / "custom-link").symlink_to(external_target)
+    (skills_dir / "local-skill").mkdir()
+    (skills_dir / "dangling-managed").symlink_to(cache / "tw93" / "Old" / "skills" / "old")
+
+    _write_config(project, [{"name": "read", "repo": "tw93/Waza", "path": "skills/read"}])
+    res = run_sync(
+        project / ".skill-manager.json", gconfig, cache, skills_dir, url_resolver=lambda r: url
+    )
+
+    assert [(link.name, link.action) for link in res.links] == [
+        ("read", "exists"),
+        ("dangling-managed", "removed"),
+        ("write", "removed"),
+    ]
+    assert (skills_dir / "read").is_symlink()
+    assert not (skills_dir / "write").is_symlink()
+    assert not (skills_dir / "dangling-managed").is_symlink()
+    assert (skills_dir / "custom-link").is_symlink()
+    assert (skills_dir / "local-skill").is_dir()
+
+
+def test_run_sync_updates_managed_link_on_source_switch(tmp_path: Path, make_source_repo) -> None:
+    repo_a = make_source_repo("a", {"skills/read": skill_md("read", "from A")})
+    repo_b = make_source_repo("b", {"skills/read": skill_md("read", "from B")})
+    urls = {"org/A": f"file://{repo_a}", "org/B": f"file://{repo_b}"}
+    project = tmp_path / "proj"
+    project.mkdir()
+    cache = tmp_path / "repos"
+    gconfig = tmp_path / "config.json"
+    skills_dir = project / ".agents" / "skills"
+
+    _write_config(project, [{"name": "read", "repo": "org/A", "path": "skills/read"}])
+    run_sync(
+        project / ".skill-manager.json",
+        gconfig,
+        cache,
+        skills_dir,
+        url_resolver=lambda r: urls[r],
+    )
+    assert "from A" in (skills_dir / "read" / "SKILL.md").read_text()
+
+    _write_config(project, [{"name": "read", "repo": "org/B", "path": "skills/read"}])
+    res = run_sync(
+        project / ".skill-manager.json",
+        gconfig,
+        cache,
+        skills_dir,
+        url_resolver=lambda r: urls[r],
+    )
+    assert [(link.name, link.action) for link in res.links] == [("read", "updated")]
+    assert "from B" in (skills_dir / "read" / "SKILL.md").read_text()
+
+
+def test_cli_sync_prunes_all_when_declarations_cleared(
+    tmp_path: Path, make_source_repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from skill_manager import paths
+
+    repo = make_source_repo("waza", {"skills/read": skill_md("read")})
+    project = tmp_path / "proj"
+    project.mkdir()
+    _write_config(project, [{"name": "read", "repo": "tw93/Waza", "path": "skills/read"}])
+    skills_dir = project / ".agents" / "skills"
+    run_sync(
+        project / ".skill-manager.json",
+        paths.config_file(),
+        paths.repos_cache_dir(),
+        skills_dir,
+        url_resolver=lambda r: f"file://{repo}",
+    )
+    assert (skills_dir / "read").is_symlink()
+
+    _write_config(project, [])
+    monkeypatch.chdir(project)
+    result = runner.invoke(app, ["sync"])
+    assert result.exit_code == 0
+    assert _parse_json(result) == {
+        "ok": True,
+        "data": {"sources": [], "links": [{"name": "read", "action": "removed"}]},
+    }
+    assert not (skills_dir / "read").is_symlink()
+
+
 def test_run_sync_path_not_found(tmp_path: Path, make_source_repo) -> None:
     repo = make_source_repo("waza", {"skills/read": skill_md("read")})
     url = f"file://{repo}"

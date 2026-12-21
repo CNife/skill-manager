@@ -17,7 +17,7 @@
     "invariant.sync-never-overwrites-external-entries": {
       "verifier_files": {
         "tests/test_links.py": {
-          "content_hash": "b477450d69e0ac493c5b12ae306d0b7aed2db96d758213ebd4e6ed7849d6e217"
+          "content_hash": "072bd5de70929eb1798ac248245a17a7afbcb11111beb4561e7af61df694f480"
         }
       }
     },

@@ -423,9 +423,15 @@ def run_sync(
     global_cfg = config.load_global_config(global_config_path)
     if result is None:
         result = SyncResult()
+    declared_names = {skill.name for skill in proj.skills}
+    stale_links = links.find_stale_managed_links(declared_names, cache_root, skills_dir)
     _progress_begin(
         progress,
-        labels=[*repos, *(skill.name for skill in proj.skills)],
+        labels=[
+            *repos,
+            *(skill.name for skill in proj.skills),
+            *(entry.name for entry in stale_links),
+        ],
         actions=[*render.SOURCE_ACTION_WORDS.values(), *render.LINK_ACTION_WORDS.values()],
     )
     for repo in repos:
@@ -446,6 +452,12 @@ def run_sync(
     for skill in proj.skills:
         link_result = links.ensure_link(skill, cache_root, skills_dir)
         link_done = LinkDone(name=skill.name, action=link_result.action, target=link_result.target)
+        result.links.append(link_done)
+        _progress_emit(progress, render.link_outcome(link_done))
+    for link_result in links.prune_managed_links(declared_names, cache_root, skills_dir):
+        link_done = LinkDone(
+            name=link_result.name, action=link_result.action, target=link_result.target
+        )
         result.links.append(link_done)
         _progress_emit(progress, render.link_outcome(link_done))
     return result
@@ -815,6 +827,7 @@ def run_doctor(
                     )
                 )
             elif status == "external":
+                is_managed = links.is_managed_link(skills_dir / skill.name, cache_root)
                 problems.append(
                     DoctorProblem(
                         code="external_link",
@@ -823,7 +836,9 @@ def run_doctor(
                             f"link for skill {skill.name!r}"
                             " points to a different target than declared"
                         ),
-                        fix=f"Remove the link manually, then {sync_cmd}",
+                        fix=sync_cmd
+                        if is_managed
+                        else f"Remove the link manually, then {sync_cmd}",
                         name=skill.name,
                         repo=skill.repo,
                         path=skill.path,
@@ -853,6 +868,7 @@ def run_doctor(
         if skills_dir.is_dir():
             for entry in sorted(skills_dir.iterdir()):
                 if entry.is_symlink() and entry.name not in declared_names:
+                    is_managed = links.is_managed_link(entry, cache_root)
                     problems.append(
                         DoctorProblem(
                             code="orphan_link",
@@ -861,7 +877,11 @@ def run_doctor(
                                 f"link {entry.name!r} exists in {scope_label} skills dir"
                                 " but no declaration references it"
                             ),
-                            fix="Remove the link manually, or add a declaration with enable",
+                            fix=(
+                                sync_cmd
+                                if is_managed
+                                else "Remove the link manually, or add a declaration with enable"
+                            ),
                             name=entry.name,
                         )
                     )

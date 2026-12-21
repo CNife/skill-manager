@@ -45,7 +45,7 @@ _Avoid_: sparse set, checkout set, 检出集合
 _Avoid_: install, copy, 安装
 
 **sync / 同步**:
-幂等操作：确保 Source 已克隆、记录 HEAD、为已声明 Skill 创建 Link。作用于当前 Scope（项目或全局）。
+幂等操作：确保 Source 已克隆、记录 HEAD、为已声明 Skill 创建或更新 Link，并清理未声明的受管 Link（外部链接与实体目录保持不变）。作用于当前 Scope（项目或全局）。
 _Avoid_: restore, apply, 恢复, 应用
 
 **enable / 启用**:

@@ -207,6 +207,8 @@ SOURCE_ACTION_WORDS = {
 LINK_ACTION_WORDS = {
     "created": "linked",
     "exists": "already linked",
+    "updated": "updated",
+    "removed": "removed",
     "skipped": "skipped",
 }
 
