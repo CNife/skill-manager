@@ -3,20 +3,12 @@
 !.agents/skills/e2e-happy-path/
 !.agents/skills/verify-skill-manager/
 
-# Python / uv
-__pycache__/
-*.py[cod]
-.venv/
+# Blood store, downloaded deps, and build outputs
+.blood/
 dist/
 build/
-*.egg-info/
-.pytest_cache/
-.ruff_cache/
-.coverage
-htmlcov/
-
-# hatch-vcs generated
-src/skill_manager/_version.py
+skill-manager
+skill_manager
 
 # subagent scratch artifacts
 .pi-subagents/

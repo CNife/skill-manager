@@ -1,0 +1,198 @@
+namespace skill_manager.board
+
+priv fn alpha_board() -> Board {
+    Board {
+        scope: "project",
+        groups: [
+            BoardGroup {
+                repo: .Some("old/repo"),
+                rows: [
+                    BoardRow { name: "alpha", repo: "old/repo", path: "skills/alpha", declared: true },
+                    BoardRow { name: "beta", repo: "old/repo", path: "skills/beta" },
+                ],
+            },
+            BoardGroup {
+                repo: .Some("new/repo"),
+                rows: [
+                    BoardRow { name: "alpha", repo: "new/repo", path: "skills/alpha" },
+                ],
+            },
+        ],
+    }
+}
+
+priv fn empty_plan() -> BoardPlan {
+    BoardPlan { enable: [], disable: [] }
+}
+
+priv fn unexpected_plan(message: str) -> BoardPlan {
+    assert message == "__unexpected__"
+    empty_plan()
+}
+
+priv fn require_plan(board: Board, selected: Vec<str>) -> BoardPlan {
+    let p = try {
+        plan(board, selected)?
+    } catch {
+        err => unexpected_plan(err.message.clone())
+    }
+    p
+}
+
+priv fn plan_error(board: Board, selected: Vec<str>) -> str {
+    let message: str = try {
+        let _ = plan(board, selected)?
+        "accepted"
+    } catch {
+        err => err.message.clone()
+    }
+    message
+}
+
+test "plan with no changes is empty" {
+    let board = alpha_board()
+    let selected: Vec<str> = ["old/repo:skills/alpha"]
+    let p = require_plan(board, selected)
+    assert BoardPlan.is_empty(p)
+    assert p.enable.len() == 0
+    assert p.disable.len() == 0
+    let (added, removed) = counts(board, selected)
+    assert added == 0
+    assert removed == 0
+}
+
+test "plan enables an unchecked available row" {
+    let board = alpha_board()
+    let selected: Vec<str> = ["old/repo:skills/alpha", "old/repo:skills/beta"]
+    let p = require_plan(board, selected)
+    assert !BoardPlan.is_empty(p)
+    assert p.enable.len() == 1
+    assert p.disable.len() == 0
+    let expected = skill_manager.config.SkillRef { name: "beta", repo: "old/repo", path: "skills/beta" }
+    assert p.enable[0] == expected
+    let (added, removed) = counts(board, selected)
+    assert added == 1
+    assert removed == 0
+}
+
+test "plan disables an unchecked declared row" {
+    let board = alpha_board()
+    let selected: Vec<str> = []
+    let p = require_plan(board, selected)
+    assert !BoardPlan.is_empty(p)
+    assert p.enable.len() == 0
+    assert p.disable.len() == 1
+    let expected = skill_manager.config.SkillRef { name: "alpha", repo: "old/repo", path: "skills/alpha" }
+    assert p.disable[0] == expected
+    let (added, removed) = counts(board, selected)
+    assert added == 0
+    assert removed == 1
+}
+
+test "plan switches a skill of the same name to another source" {
+    let board = alpha_board()
+    let selected: Vec<str> = ["new/repo:skills/alpha"]
+    let p = require_plan(board, selected)
+    assert p.enable.len() == 1
+    assert p.disable.len() == 1
+    let enable_ref = skill_manager.config.SkillRef { name: "alpha", repo: "new/repo", path: "skills/alpha" }
+    let disable_ref = skill_manager.config.SkillRef { name: "alpha", repo: "old/repo", path: "skills/alpha" }
+    assert p.enable[0] == enable_ref
+    assert p.disable[0] == disable_ref
+    let (added, removed) = counts(board, selected)
+    assert added == 1
+    assert removed == 1
+}
+
+test "plan rejects checking two rows with the same name" {
+    let board = alpha_board()
+    let selected: Vec<str> = ["new/repo:skills/alpha", "old/repo:skills/alpha"]
+    let message = plan_error(board, selected)
+    assert message == "skill 'alpha' is checked from both old/repo:skills/alpha and new/repo:skills/alpha; check one of them"
+}
+
+test "plan rejects a key that is not on the board" {
+    let board = alpha_board()
+    let selected: Vec<str> = ["old/repo:skills/alpha", "ghost/repo:skills/ghost"]
+    let message = plan_error(board, selected)
+    assert message == "selection refers to a row that is no longer listed: ghost/repo:skills/ghost"
+}
+
+test "plan unchecks an unavailable declared row and keeps it quiet when checked" {
+    let board = Board {
+        scope: "project",
+        groups: [
+            BoardGroup {
+                repo: .None,
+                rows: [
+                    BoardRow { name: "ghost", repo: "gone/repo", path: "skills/ghost", declared: true, available: false },
+                ],
+            },
+        ],
+    }
+    let uncheck: Vec<str> = []
+    let p = require_plan(board, uncheck)
+    assert p.enable.len() == 0
+    assert p.disable.len() == 1
+    let expected = skill_manager.config.SkillRef { name: "ghost", repo: "gone/repo", path: "skills/ghost" }
+    assert p.disable[0] == expected
+    let (added, removed) = counts(board, uncheck)
+    assert added == 0
+    assert removed == 1
+    let keep: Vec<str> = ["gone/repo:skills/ghost"]
+    let kept = require_plan(board, keep)
+    assert BoardPlan.is_empty(kept)
+}
+
+test "counts reflects live selection changes and ignores unknown keys" {
+    let board = alpha_board()
+    let initial: Vec<str> = ["old/repo:skills/alpha"]
+    let (a0, r0) = counts(board, initial)
+    assert a0 == 0
+    assert r0 == 0
+    let added: Vec<str> = ["old/repo:skills/alpha", "old/repo:skills/beta"]
+    let (a1, r1) = counts(board, added)
+    assert a1 == 1
+    assert r1 == 0
+    let switched: Vec<str> = ["new/repo:skills/alpha", "old/repo:skills/beta"]
+    let (a2, r2) = counts(board, switched)
+    assert a2 == 2
+    assert r2 == 1
+    let lenient: Vec<str> = ["old/repo:skills/alpha", "ghost/repo:skills/ghost"]
+    let (a3, r3) = counts(board, lenient)
+    assert a3 == 0
+    assert r3 == 0
+    let duplicate_names = Board {
+        scope: "project",
+        groups: [
+            BoardGroup {
+                repo: .Some("a/b"),
+                rows: [
+                    BoardRow { name: "same", repo: "a/b", path: "skills/one" },
+                    BoardRow { name: "same", repo: "c/d", path: "skills/two" },
+                ],
+            },
+        ],
+    }
+    let both: Vec<str> = ["a/b:skills/one", "c/d:skills/two"]
+    let (a4, r4) = counts(duplicate_names, both)
+    assert a4 == 2
+    assert r4 == 0
+}
+
+test "board emptiness follows groups and rows flatten in display order" {
+    let empty = Board { scope: "project", groups: [] }
+    assert Board.is_empty(empty)
+    let empty_group = Board {
+        scope: "project",
+        groups: [BoardGroup { repo: .None, rows: [] }],
+    }
+    assert !Board.is_empty(empty_group)
+    let board = alpha_board()
+    assert !Board.is_empty(board)
+    let rows = Board.all_rows(board)
+    assert rows.len() == 3
+    assert BoardRow.key(rows[0]) == "old/repo:skills/alpha"
+    assert BoardRow.key(rows[1]) == "old/repo:skills/beta"
+    assert BoardRow.key(rows[2]) == "new/repo:skills/alpha"
+}

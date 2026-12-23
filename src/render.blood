@@ -1,0 +1,977 @@
+namespace skill_manager.render
+
+pub struct Outcome {
+    pub label: str
+    pub action: str
+    pub detail: str = ""
+    pub mark: str = ""
+    pub ok: bool = true
+}
+
+pub struct Progress {
+    pub enabled: bool
+    pub color: bool
+    pub counted: u64 = 0
+    pub total: u64 = 0
+    pub label_width: u64 = 0
+    pub action_width: u64 = 0
+    pub live_active: bool = false
+}
+
+priv struct Cell {
+    text: str
+    style: str
+}
+
+priv struct DoctorGroup {
+    code: str
+    problems: Vec<skill_manager.results.DoctorProblem>
+}
+
+priv const GLOBAL_LEGEND: str = "⊕ = also enabled globally, same source   ·   ⚠ = enabled globally from a different source"
+priv const GLOBAL_MARK_LEGEND: str = "⊕ = also enabled globally, same source"
+priv const NO_SKILLS: str = "No skills enabled yet. Run 'skill-manager' for the board or 'skill-manager source available-skills' to discover skills."
+
+pub fn cell_width(s: str) -> u64 {
+    std.text.str_width(s)
+}
+
+priv fn paint(s: str, code: str, color: bool) -> str {
+    if !color || code.is_empty() {
+        return s.clone()
+    }
+    let out: str = "\u{1b}["
+    out.push(code)
+    out.push("m")
+    out.push(s)
+    out.push("\u{1b}[0m")
+    out
+}
+
+priv fn pad_cell(text: str, width: u64) -> str {
+    let w: u64 = cell_width(text)
+    let out: str = text.clone()
+    if w < width {
+        let extra: u64 = width - w
+        for _ in 0..extra {
+            out.push(" ")
+        }
+    }
+    out
+}
+
+priv fn source_action_word(action: str) -> str {
+    if action == "updated" {
+        return "updated"
+    }
+    if action == "up_to_date" {
+        return "up-to-date"
+    }
+    if action == "cloned" {
+        return "cloned"
+    }
+    ""
+}
+
+priv fn link_action_word(action: str) -> str {
+    if action == "created" {
+        return "linked"
+    }
+    if action == "exists" {
+        return "already linked"
+    }
+    if action == "updated" {
+        return "updated"
+    }
+    if action == "removed" {
+        return "removed"
+    }
+    if action == "skipped" {
+        return "skipped"
+    }
+    action.clone()
+}
+
+priv fn status_code(word: str) -> str {
+    if word == "linked" {
+        return "32"
+    }
+    if word == "broken" {
+        return "31"
+    }
+    if word == "external" {
+        return "33"
+    }
+    if word == "unlinked" {
+        return "33"
+    }
+    ""
+}
+
+priv fn source_status_code(word: str) -> str {
+    if word == "cached" {
+        return "32"
+    }
+    if word == "missing" {
+        return "33"
+    }
+    ""
+}
+
+priv fn mark_code(word: str) -> str {
+    if word == "⊕" {
+        return "36"
+    }
+    if word == "⚠" {
+        return "31"
+    }
+    ""
+}
+
+priv fn overlap_mark(enabled_globally: Option<bool>, global_conflict: bool) -> str {
+    if global_conflict {
+        return "⚠"
+    }
+    if enabled_globally is .Some(v) && v {
+        return "⊕"
+    }
+    ""
+}
+
+priv fn plain_cell(text: str) -> Cell {
+    Cell {
+        text: text.clone(),
+        style: "",
+    }
+}
+
+priv fn styled_cell(text: str, style: str) -> Cell {
+    Cell {
+        text: text.clone(),
+        style: style.clone(),
+    }
+}
+
+priv fn wrap_text(s: str, max_cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.is_empty() {
+        out.push("")
+        return out
+    }
+    let width: u64 = if max_cols == 0u64 { 1u64 } else { max_cols }
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    let cur: u64 = 0u64
+    while i < s.len() {
+        let d: std.text.Decoded = std.text.decode_char_bounded(s, i, s.len())
+        let cw: u64 = std.text.char_width(d.c)
+        if i > start && cur + cw > width {
+            out.push(s[start..i].clone())
+            start = i
+            cur = 0u64
+        }
+        cur += cw
+        i += d.len
+    }
+    if start < s.len() {
+        out.push(s[start..s.len()].clone())
+    }
+    if out.is_empty() {
+        out.push("")
+    }
+    out
+}
+
+priv fn append_border(mut out: str, left: str, mid: str, right: str, widths: [u64]) {
+    let n: u64 = widths.len()
+    out.push(left)
+    for ci in 0..n {
+        let seg: u64 = if n == 1u64 {
+            widths[ci]
+        } else if ci == 0u64 || ci == n - 1u64 {
+            widths[ci] + 1u64
+        } else {
+            widths[ci] + 2u64
+        }
+        for _ in 0..seg {
+            out.push("─")
+        }
+        if ci + 1 < n {
+            out.push(mid)
+        }
+    }
+    out.push(right)
+    out.push("\n")
+}
+
+priv fn render_section(
+    title: str,
+    columns: Vec<str>,
+    rows: Vec<Vec<Cell>>,
+    note: str,
+    color: bool,
+    width: u64,
+) -> str {
+    let out: str = ""
+    out.push(paint(title, "1", color))
+    out.push("\n")
+    let n: u64 = columns.len()
+    let widths: Vec<u64> = []
+    let foldable: Vec<bool> = []
+    for ci in 0..n {
+        let w: u64 = cell_width(columns[ci])
+        for row in rows {
+            let cw: u64 = cell_width(row[ci].text)
+            if cw > w {
+                w = cw
+            }
+        }
+        widths.push(w)
+        foldable.push(w > 24u64)
+    }
+    let ws: [u64] = widths.slice_mut(0u64, n)
+    let overhead: u64 = 3u64 * n - 1u64
+    let limit: u64 = if width > overhead { width - overhead } else { 0u64 }
+    let sum: u64 = sum_widths(ws)
+    while sum > limit {
+        let picked: Option<u64> = .None
+        let best: u64 = 0u64
+        for ci in 0..n {
+            if !foldable[ci] || ws[ci] <= 16u64 {
+                continue
+            }
+            if picked is .None || ws[ci] > best {
+                picked = .Some(ci)
+                best = ws[ci]
+            }
+        }
+        if picked is .Some(pi) {
+            let nv: u64 = ws[pi] - 1u64
+            ws[pi] = nv
+            sum -= 1u64
+        } else {
+            break
+        }
+    }
+    append_border(mut out, "╭", "┬", "╮", ws)
+    let header: Vec<Cell> = []
+    for ci in 0..n {
+        header.push(plain_cell(pad_cell(columns[ci], ws[ci])))
+    }
+    render_row(mut out, header, "1;36", color)
+    append_border(mut out, "├", "┼", "┤", ws)
+    for row in rows {
+        let cell_lines: Vec<Vec<str>> = []
+        let max_lines: u64 = 1u64
+        for ci in 0..n {
+            let lines: Vec<str> = if foldable[ci] {
+                wrap_text(row[ci].text, ws[ci])
+            } else {
+                let one: Vec<str> = []
+                one.push(row[ci].text.clone())
+                one
+            }
+            if lines.len() > max_lines {
+                max_lines = lines.len()
+            }
+            cell_lines.push(lines)
+        }
+        for li in 0..max_lines {
+            let parts: Vec<Cell> = []
+            for ci in 0..n {
+                let text: str = if li < cell_lines[ci].len() {
+                    cell_lines[ci][li].clone()
+                } else {
+                    ""
+                }
+                let padded: str = pad_cell(text, ws[ci])
+                parts.push(Cell {
+                    text: padded,
+                    style: row[ci].style.clone(),
+                })
+            }
+            render_row(mut out, parts, "", color)
+        }
+    }
+    append_border(mut out, "╰", "┴", "╯", ws)
+    if !note.is_empty() {
+        out.push(paint(note, "2", color))
+        out.push("\n")
+    }
+    out.push("\n")
+    out
+}
+
+priv fn sum_widths(ws: [u64]) -> u64 {
+    let total: u64 = 0u64
+    for ci in 0..ws.len() {
+        total += ws[ci]
+    }
+    total
+}
+
+priv fn render_row(mut out: str, cells: Vec<Cell>, style: str, color: bool) {
+    let n: u64 = cells.len()
+    out.push("│")
+    for ci in 0..n {
+        let painted: str = if style.is_empty() {
+            paint(cells[ci].text, cells[ci].style, color)
+        } else {
+            paint(cells[ci].text, style, color)
+        }
+        if n == 1u64 {
+            out.push(painted)
+        } else if ci == 0u64 {
+            out.push(painted)
+            out.push(" ")
+        } else if ci == n - 1u64 {
+            out.push(" ")
+            out.push(painted)
+        } else {
+            out.push(" ")
+            out.push(painted)
+            out.push(" ")
+        }
+        if ci + 1 < n {
+            out.push("│")
+        }
+    }
+    out.push("│")
+    out.push("\n")
+}
+
+priv fn format_outcome(o: Outcome, label_width: u64, action_width: u64, color: bool) -> str {
+    let out: str = "  "
+    if o.ok {
+        out.push(paint("✓", "32", color))
+    } else {
+        out.push(paint("·", "2", color))
+    }
+    out.push("  ")
+    out.push(pad_cell(o.label, label_width))
+    if !o.action.is_empty() {
+        out.push("  ")
+        out.push(pad_cell(o.action, action_width))
+    }
+    if !o.detail.is_empty() {
+        out.push("  ")
+        out.push(paint(o.detail, "2", color))
+    }
+    if !o.mark.is_empty() {
+        out.push("  ")
+        out.push(paint(o.mark, mark_code(o.mark), color))
+    }
+    out
+}
+
+priv fn format_outcomes(outcomes: Vec<Outcome>, color: bool) -> str {
+    if outcomes.is_empty() {
+        return ""
+    }
+    let label_width: u64 = 0u64
+    let action_width: u64 = 0u64
+    for o in outcomes {
+        let lw: u64 = cell_width(o.label)
+        if lw > label_width {
+            label_width = lw
+        }
+        let aw: u64 = cell_width(o.action)
+        if aw > action_width {
+            action_width = aw
+        }
+    }
+    let out: str = ""
+    for o in outcomes {
+        out.push(format_outcome(o, label_width, action_width, color))
+        out.push("\n")
+    }
+    out
+}
+
+pub fn source_outcome(s: skill_manager.results.SourceEnsured) -> Outcome {
+    let action: str = source_action_word(s.action)
+    let detail: str = if s.action == "updated" && s.old_commit is .Some(old) && !old.is_empty() {
+        "${skill_manager.results.short_sha(old)} → ${skill_manager.results.short_sha(s.commit)}"
+    } else {
+        skill_manager.results.short_sha(s.commit)
+    }
+    Outcome {
+        label: s.repo.clone(),
+        action: action,
+        detail: detail,
+    }
+}
+
+pub fn link_outcome(l: skill_manager.results.LinkDone, cwd: str, home: str) -> Outcome {
+    let detail: str = if l.target is .Some(target) {
+        skill_manager.paths.display_path(target, cwd, home)
+    } else {
+        ""
+    }
+    Outcome {
+        label: l.name.clone(),
+        action: link_action_word(l.action),
+        detail: detail,
+    }
+}
+
+priv fn sync_outcomes(result: skill_manager.results.SyncResult, cwd: str, home: str) -> Vec<Outcome> {
+    let outcomes: Vec<Outcome> = []
+    for s in result.sources {
+        outcomes.push(source_outcome(s))
+    }
+    for l in result.links {
+        outcomes.push(link_outcome(l, cwd, home))
+    }
+    outcomes
+}
+
+pub fn format_sync(
+    res: skill_manager.results.SyncResult,
+    cwd: str,
+    home: str,
+    color: bool,
+) -> str {
+    if res.sources.is_empty() && res.links.is_empty() {
+        return "Nothing to sync.\n"
+    }
+    format_outcomes(sync_outcomes(res, cwd, home), color)
+}
+
+pub fn format_list(res: skill_manager.results.ListResult, color: bool, width: u64) -> str {
+    if res.skills.is_empty() && res.source_rows.is_empty() {
+        return "${NO_SKILLS}\n"
+    }
+    let out: str = ""
+    if !res.source_rows.is_empty() {
+        let rows: Vec<Vec<Cell>> = []
+        for s in res.source_rows {
+            let row: Vec<Cell> = []
+            row.push(plain_cell(s.repo))
+            row.push(plain_cell(s.head8))
+            row.push(styled_cell(s.status, source_status_code(s.status)))
+            rows.push(row)
+        }
+        let columns: Vec<str> = ["repo", "HEAD", "status"]
+        out.push(render_section("Sources", columns, rows, "", color, width))
+    }
+    let rows: Vec<Vec<Cell>> = []
+    let has_conflict: bool = false
+    let has_marks: bool = false
+    for skill in res.skills {
+        let mark: str = overlap_mark(skill.enabled_globally, skill.global_conflict)
+        let row: Vec<Cell> = []
+        row.push(plain_cell(skill.name))
+        row.push(styled_cell(skill.link, status_code(skill.link)))
+        row.push(styled_cell(mark, mark_code(mark)))
+        row.push(plain_cell(skill.repo))
+        row.push(plain_cell(skill.path))
+        rows.push(row)
+        if skill.global_conflict {
+            has_conflict = true
+            has_marks = true
+        } else if skill.enabled_globally is .Some(v) && v {
+            has_marks = true
+        }
+    }
+    let note: str = if has_conflict {
+        GLOBAL_LEGEND
+    } else if has_marks {
+        GLOBAL_MARK_LEGEND
+    } else {
+        ""
+    }
+    let columns: Vec<str> = ["name", "status", "global", "repo", "path"]
+    out.push(render_section("Skills", columns, rows, note, color, width))
+    out
+}
+
+pub fn format_enable(
+    res: skill_manager.results.EnableResult,
+    cwd: str,
+    home: str,
+    color: bool,
+) -> str {
+    let outcomes: Vec<Outcome> = []
+    let has_conflict: bool = false
+    let has_mark: bool = false
+    for outcome in res.outcomes {
+        let enabled_now: bool = outcome.action == "enabled"
+        let action: str = if enabled_now { "enabled" } else { "already enabled" }
+        let mark: str = overlap_mark(outcome.enabled_globally, outcome.global_conflict)
+        if mark == "⚠" {
+            has_conflict = true
+        }
+        if !mark.is_empty() {
+            has_mark = true
+        }
+        outcomes.push(Outcome {
+            label: outcome.name.clone(),
+            action: action,
+            detail: "${outcome.repo}:${outcome.path}",
+            mark: mark,
+            ok: enabled_now,
+        })
+    }
+    let out: str = ""
+    if !outcomes.is_empty() {
+        out.push(format_outcomes(outcomes, color))
+        if has_conflict {
+            out.push(paint(GLOBAL_LEGEND, "2", color))
+            out.push("\n")
+        } else if has_mark {
+            out.push(paint(GLOBAL_MARK_LEGEND, "2", color))
+            out.push("\n")
+        }
+    }
+    let has_sync: bool = res.sync.is_some()
+    if res.sync is .Some(sync) {
+        out.push(format_sync(sync, cwd, home, color))
+    }
+    if outcomes.is_empty() && !has_sync {
+        out.push("Nothing to enable.\n")
+    }
+    out
+}
+
+pub fn format_disable(res: skill_manager.results.DisableResult, color: bool) -> str {
+    if res.outcomes.is_empty() {
+        return "Nothing to disable.\n"
+    }
+    let outcomes: Vec<Outcome> = []
+    for outcome in res.outcomes {
+        if outcome.action == "disabled" {
+            outcomes.push(Outcome {
+                label: outcome.name.clone(),
+                action: "disabled",
+                detail: outcome.link_note.clone(),
+            })
+        } else {
+            outcomes.push(Outcome {
+                label: outcome.name.clone(),
+                action: "not enabled",
+                ok: false,
+            })
+        }
+    }
+    format_outcomes(outcomes, color)
+}
+
+pub fn format_board(
+    res: skill_manager.results.BoardResult,
+    cwd: str,
+    home: str,
+    color: bool,
+) -> str {
+    let outcomes: Vec<Outcome> = []
+    let has_conflict: bool = false
+    let has_mark: bool = false
+    for outcome in res.disabled {
+        outcomes.push(Outcome {
+            label: outcome.name.clone(),
+            action: "disabled",
+            detail: outcome.link_note.clone(),
+        })
+    }
+    for outcome in res.enabled {
+        let mark: str = overlap_mark(outcome.enabled_globally, outcome.global_conflict)
+        if mark == "⚠" {
+            has_conflict = true
+        }
+        if !mark.is_empty() {
+            has_mark = true
+        }
+        outcomes.push(Outcome {
+            label: outcome.name.clone(),
+            action: "enabled",
+            detail: "${outcome.repo}:${outcome.path}",
+            mark: mark,
+        })
+    }
+    let has_sync: bool = res.sync.is_some()
+    if outcomes.is_empty() && !has_sync {
+        return "No changes.\n"
+    }
+    let out: str = ""
+    if !outcomes.is_empty() {
+        out.push(format_outcomes(outcomes, color))
+        if has_conflict {
+            out.push(paint(GLOBAL_LEGEND, "2", color))
+            out.push("\n")
+        } else if has_mark {
+            out.push(paint(GLOBAL_MARK_LEGEND, "2", color))
+            out.push("\n")
+        }
+    }
+    if res.sync is .Some(sync) {
+        out.push(format_sync(sync, cwd, home, color))
+    }
+    out
+}
+
+pub fn format_doctor(
+    res: skill_manager.results.DoctorResult,
+    color: bool,
+    width: u64,
+) -> str {
+    if res.problems.is_empty() {
+        return "No problems found.\n"
+    }
+    let sorted_probs: Vec<skill_manager.results.DoctorProblem> = []
+    for p in res.problems {
+        sorted_probs.push(p.clone())
+    }
+    sorted_probs.sort_by { a, b => a.code.cmp(b.code) }
+    let codes: Vec<str> = []
+    for p in sorted_probs {
+        if codes.is_empty() || codes[codes.len() - 1u64] != p.code {
+            codes.push(p.code.clone())
+        }
+    }
+    let groups: Vec<DoctorGroup> = []
+    for code in codes {
+        let problems: Vec<skill_manager.results.DoctorProblem> = []
+        for p in sorted_probs {
+            if p.code == code {
+                problems.push(p.clone())
+            }
+        }
+        groups.push(DoctorGroup {
+            code: code.clone(),
+            problems: problems,
+        })
+    }
+    let ordered: Vec<DoctorGroup> = []
+    let used: Set<str> = Set.new()
+    while ordered.len() < groups.len() {
+        let best_i: u64 = 0u64
+        let has_best: bool = false
+        for gi in 0..groups.len() {
+            let g = groups[gi]
+            if used.contains(g.code) {
+                continue
+            }
+            if !has_best {
+                best_i = gi
+                has_best = true
+                continue
+            }
+            let b = groups[best_i]
+            let gc: u64 = g.problems.len()
+            let bc: u64 = b.problems.len()
+            if gc > bc || (gc == bc && g.code < b.code) {
+                best_i = gi
+            }
+        }
+        let chosen = groups[best_i]
+        used.insert(chosen.code.clone())
+        let problems: Vec<skill_manager.results.DoctorProblem> = []
+        for p in chosen.problems {
+            problems.push(p.clone())
+        }
+        ordered.push(DoctorGroup {
+            code: chosen.code.clone(),
+            problems: problems,
+        })
+    }
+    let out: str = ""
+    for group in ordered {
+        let fixes: Vec<str> = []
+        for p in group.problems {
+            if p.fix.is_empty() {
+                continue
+            }
+            if !fixes.contains(p.fix) {
+                fixes.push(p.fix.clone())
+            }
+        }
+        fixes.sort_by { a, b => a.cmp(b) }
+        let title: str = ""
+        title.push(group.code)
+        title.push("  (")
+        std.text.push_u64(mut title, group.problems.len())
+        title.push(")")
+        if fixes.len() > 1u64 {
+            let rows: Vec<Vec<Cell>> = []
+            for p in group.problems {
+                let row: Vec<Cell> = []
+                row.push(plain_cell(p.scope))
+                row.push(plain_cell(p.message))
+                row.push(plain_cell(p.fix))
+                rows.push(row)
+            }
+            let columns: Vec<str> = ["scope", "detail", "fix"]
+            out.push(render_section(title, columns, rows, "", color, width))
+        } else {
+            let rows: Vec<Vec<Cell>> = []
+            for p in group.problems {
+                let row: Vec<Cell> = []
+                row.push(plain_cell(p.scope))
+                row.push(plain_cell(p.message))
+                rows.push(row)
+            }
+            let note: str = if fixes.is_empty() {
+                ""
+            } else {
+                let s: str = "fix: "
+                s.push(fixes[0])
+                s
+            }
+            let columns: Vec<str> = ["scope", "detail"]
+            out.push(render_section(title, columns, rows, note, color, width))
+        }
+    }
+    out
+}
+
+pub fn format_source_list(
+    res: skill_manager.results.SourceListResult,
+    color: bool,
+    width: u64,
+) -> str {
+    if res.sources.is_empty() {
+        return "No sources registered (use 'source add' first)\n"
+    }
+    let rows: Vec<Vec<Cell>> = []
+    for source in res.sources {
+        let row: Vec<Cell> = []
+        row.push(plain_cell(source.repo))
+        let head: str = if source.commit.is_empty() {
+            "-"
+        } else {
+            skill_manager.results.short_sha(source.commit)
+        }
+        row.push(plain_cell(head))
+        let status: str = if source.cached { "cached" } else { "missing" }
+        row.push(styled_cell(status, source_status_code(status)))
+        row.push(styled_cell(source.url, "2"))
+        rows.push(row)
+    }
+    let columns: Vec<str> = ["repo", "HEAD", "status", "url"]
+    render_section("registered sources", columns, rows, "", color, width)
+}
+
+pub fn format_source_add(res: skill_manager.results.SourceAddResult, color: bool) -> str {
+    let detail: str = if res.commit.is_empty() {
+        ""
+    } else {
+        skill_manager.results.short_sha(res.commit)
+    }
+    let word: str = if res.action == "already_exists" || res.action == "already exists" {
+        "already exists"
+    } else if res.action == "added" {
+        "added"
+    } else {
+        res.action.clone()
+    }
+    let outcomes: Vec<Outcome> = [Outcome {
+        label: res.repo.clone(),
+        action: word,
+        detail: detail,
+        ok: res.action == "added",
+    }]
+    format_outcomes(outcomes, color)
+}
+
+pub fn format_source_remove(
+    res: skill_manager.results.SourceRemoveResult,
+    color: bool,
+) -> str {
+    let action: str = if res.action.is_empty() {
+        "removed"
+    } else {
+        res.action.clone()
+    }
+    let outcomes: Vec<Outcome> = [Outcome {
+        label: res.repo.clone(),
+        action: action,
+    }]
+    format_outcomes(outcomes, color)
+}
+
+pub fn format_source_update(
+    res: skill_manager.results.SourceUpdateResult,
+    color: bool,
+) -> str {
+    if res.updates.is_empty() {
+        return "No sources registered (use 'source add' first)\n"
+    }
+    let outcomes: Vec<Outcome> = []
+    for s in res.updates {
+        outcomes.push(source_outcome(s))
+    }
+    format_outcomes(outcomes, color)
+}
+
+pub fn format_available_skills(
+    res: skill_manager.results.AvailableSkillsResult,
+    color: bool,
+    width: u64,
+) -> str {
+    if res.skills.is_empty() {
+        return "No skills found in cached sources.\n"
+    }
+    let repos: Vec<str> = []
+    for skill in res.skills {
+        if !repos.contains(skill.repo) {
+            repos.push(skill.repo.clone())
+        }
+    }
+    repos.sort_by { a, b => a.cmp(b) }
+    let out: str = ""
+    for repo in repos {
+        let rows: Vec<Vec<Cell>> = []
+        for skill in res.skills {
+            if skill.repo != repo {
+                continue
+            }
+            let row: Vec<Cell> = []
+            row.push(plain_cell(skill.name))
+            row.push(plain_cell(skill.path))
+            rows.push(row)
+        }
+        let title: str = repo.clone()
+        title.push("  (")
+        std.text.push_u64(mut title, rows.len())
+        title.push(")")
+        let columns: Vec<str> = ["skill", "path"]
+        out.push(render_section(title, columns, rows, "", color, width))
+    }
+    out
+}
+
+pub fn format_error(message: str, color: bool) -> str {
+    let out: str = paint("✗  ", "31", color)
+    out.push(paint("Error:", "31", color))
+    out.push(" ")
+    out.push(message)
+    out.push("\n")
+    out
+}
+
+pub fn format_warning(message: str, color: bool) -> str {
+    let out: str = paint("Warning:", "33", color)
+    out.push(" ")
+    out.push(message)
+    out.push("\n")
+    out
+}
+
+pub fn use_color(is_tty: bool) -> bool needs { std.sys.Env } {
+    if !is_tty {
+        return false
+    }
+    if std.sys.Env.var("NO_COLOR") is .Some(v) && !v.is_empty() {
+        return false
+    }
+    if std.sys.Env.var("TERM") is .Some(v) && v == "dumb" {
+        return false
+    }
+    true
+}
+
+pub fn terminal_width() -> u64 needs { std.sys.Env } {
+    if std.sys.Env.var("COLUMNS") is .Some(v) && !v.is_empty() {
+        let parsed: Option<u64> = try {
+            let n: u64 = std.num.parse_u64(v)?
+            .Some(n)
+        } catch {
+            std.Malformed { .. } => .None
+            std.Overflow { .. } => .None
+        }
+        if parsed is .Some(w) && w >= 20u64 {
+            return w
+        }
+    }
+    80u64
+}
+
+pub fn is_stdout_tty() -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.is_tty(1)
+}
+
+pub fn is_stdin_stdout_tty() -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+}
+
+pub fn write_stdout(s: str) needs { std.sys.Stdio } {
+    let _ok: bool = try {
+        std.sys.Stdio.write_out(std.bytes.of_str(s))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn write_stderr(s: str) needs { std.sys.Stdio } {
+    let _ok: bool = try {
+        std.sys.Stdio.write_err_bytes(std.bytes.of_str(s))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn Progress.new(enabled: bool, color: bool) -> Progress {
+    Progress {
+        enabled: enabled,
+        color: color,
+    }
+}
+
+pub fn Progress.begin(mut p: Progress, labels: Vec<str>, actions: Vec<str>) {
+    p.counted = 0u64
+    p.total = labels.len()
+    p.label_width = 0u64
+    p.action_width = 0u64
+    for label in labels {
+        let w: u64 = cell_width(label)
+        if w > p.label_width {
+            p.label_width = w
+        }
+    }
+    for action in actions {
+        let w: u64 = cell_width(action)
+        if w > p.action_width {
+            p.action_width = w
+        }
+    }
+}
+
+pub fn Progress.start(mut p: Progress, text: str) needs { std.sys.Stdio } {
+    p.done()
+    if !p.enabled {
+        return
+    }
+    let body: str = "  "
+    if p.total != 0u64 {
+        body.push("[")
+        std.text.push_u64(mut body, p.counted + 1u64)
+        body.push("/")
+        std.text.push_u64(mut body, p.total)
+        body.push("] ")
+    }
+    body.push(text)
+    let seq: str = "\r\u{1b}[2K"
+    seq.push(paint(body, "36", p.color))
+    write_stderr(seq)
+    p.live_active = true
+}
+
+pub fn Progress.done(mut p: Progress) needs { std.sys.Stdio } {
+    if p.live_active {
+        write_stderr("\r\u{1b}[2K")
+        p.live_active = false
+    }
+}
+
+pub fn Progress.emit(mut p: Progress, outcome: Outcome) needs { std.sys.Stdio } {
+    p.done()
+    p.counted += 1u64
+    if !p.enabled {
+        return
+    }
+    let line: str = format_outcome(outcome, p.label_width, p.action_width, p.color)
+    line.push("\n")
+    write_stdout(line)
+}

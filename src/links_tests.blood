@@ -1,0 +1,239 @@
+namespace skill_manager.links
+
+priv fn create_skill_dir(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "SKILL.md"), "# skill\n")?
+}
+
+priv fn ensure_error(skill: skill_manager.config.SkillRef, cache_root: str, skills_dir: str) -> str needs { std.sys.Fs } {
+    let message: str = try {
+        let _ = ensure_link(skill, cache_root, skills_dir)?
+        "accepted"
+    } catch {
+        err => err.message.clone()
+    }
+    message
+}
+
+test "ensure_link creates and reuses a managed link" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let skill_dir = std.path.join(cache_root, "owner/repo/skills/demo")
+        create_skill_dir(skill_dir)?
+        let skill = skill_manager.config.SkillRef { name: "demo", repo: "owner/repo", path: "skills/demo" }
+        let link = std.path.join(skills_dir, "demo")
+
+        let (before_status, _) = link_status(skill, cache_root, skills_dir)
+        assert before_status == "unlinked"
+
+        let created = ensure_link(skill, cache_root, skills_dir)?
+        assert created.name == "demo"
+        assert created.action == "created"
+        assert is_symlink(link)
+        assert link_points_to(link, skill_dir)
+        assert is_managed_link(link, cache_root)
+        let (status, target) = link_status(skill, cache_root, skills_dir)
+        assert status == "linked"
+        assert target == created.target
+
+        let again = ensure_link(skill, cache_root, skills_dir)?
+        assert again.action == "exists"
+        assert again.name == "demo"
+        assert again.target == created.target
+    }
+}
+
+test "ensure_link retargets a managed link" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let alpha_dir = std.path.join(cache_root, "owner/repo/skills/alpha")
+        let beta_dir = std.path.join(cache_root, "owner/repo/skills/beta")
+        create_skill_dir(alpha_dir)?
+        create_skill_dir(beta_dir)?
+        std.sys.Fs.make_dir_all(skills_dir)?
+        let link = std.path.join(skills_dir, "alpha")
+        std.sys.Fs.symlink(beta_dir, link)?
+        assert is_managed_link(link, cache_root)
+
+        let skill = skill_manager.config.SkillRef { name: "alpha", repo: "owner/repo", path: "skills/alpha" }
+        let updated = ensure_link(skill, cache_root, skills_dir)?
+        assert updated.name == "alpha"
+        assert updated.action == "updated"
+        assert link_points_to(link, alpha_dir)
+        assert !link_points_to(link, beta_dir)
+        let (status, _) = link_status(skill, cache_root, skills_dir)
+        assert status == "linked"
+    }
+}
+
+test "ensure_link skips an external symlink" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let skill_dir = std.path.join(cache_root, "owner/repo/skills/demo")
+        let external_dir = tmp.join("external")?
+        create_skill_dir(skill_dir)?
+        create_skill_dir(external_dir)?
+        std.sys.Fs.make_dir_all(skills_dir)?
+        let link = std.path.join(skills_dir, "demo")
+        std.sys.Fs.symlink(external_dir, link)?
+
+        let skill = skill_manager.config.SkillRef { name: "demo", repo: "owner/repo", path: "skills/demo" }
+        let result = ensure_link(skill, cache_root, skills_dir)?
+        assert result.action == "skipped"
+        assert is_symlink(link)
+        assert link_points_to(link, external_dir)
+        assert !link_points_to(link, skill_dir)
+        let (status, _) = link_status(skill, cache_root, skills_dir)
+        assert status == "external"
+    }
+}
+
+test "ensure_link skips a real directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let skill_dir = std.path.join(cache_root, "owner/repo/skills/demo")
+        create_skill_dir(skill_dir)?
+        let real_dir = std.path.join(skills_dir, "demo")
+        create_skill_dir(real_dir)?
+
+        let skill = skill_manager.config.SkillRef { name: "demo", repo: "owner/repo", path: "skills/demo" }
+        let result = ensure_link(skill, cache_root, skills_dir)?
+        assert result.action == "skipped"
+        assert !is_symlink(real_dir)
+        assert path_is_dir(real_dir)
+        let (status, _) = link_status(skill, cache_root, skills_dir)
+        assert status == "unlinked"
+    }
+}
+
+test "link_status reports broken links" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        std.sys.Fs.make_dir_all(cache_root)?
+        std.sys.Fs.make_dir_all(skills_dir)?
+        let missing_inside = std.path.join(cache_root, "owner/repo/skills/demo")
+        let link = std.path.join(skills_dir, "demo")
+        std.sys.Fs.symlink(missing_inside, link)?
+        let skill = skill_manager.config.SkillRef { name: "demo", repo: "owner/repo", path: "skills/demo" }
+
+        assert link_points_to(link, missing_inside)
+        assert is_managed_link(link, cache_root)
+        let (status, target) = link_status(skill, cache_root, skills_dir)
+        assert status == "broken"
+        let resolved = resolve_link_target(link)?
+        assert target == resolved
+
+        let outside_missing = tmp.join("missing-outside")?
+        let external_link = std.path.join(skills_dir, "other")
+        std.sys.Fs.symlink(outside_missing, external_link)?
+        let other = skill_manager.config.SkillRef { name: "other", repo: "owner/repo", path: "skills/other" }
+        assert !is_managed_link(external_link, cache_root)
+        let (external_status, _) = link_status(other, cache_root, skills_dir)
+        assert external_status == "broken"
+    }
+}
+
+test "prune_managed_links removes undeclared managed links" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let alpha_dir = std.path.join(cache_root, "owner/repo/skills/alpha")
+        let beta_dir = std.path.join(cache_root, "owner/repo/skills/beta")
+        let gamma_dir = std.path.join(cache_root, "owner/repo/skills/gamma")
+        let external_dir = tmp.join("external")?
+        create_skill_dir(alpha_dir)?
+        create_skill_dir(beta_dir)?
+        create_skill_dir(gamma_dir)?
+        create_skill_dir(external_dir)?
+        std.sys.Fs.make_dir_all(skills_dir)?
+        let alpha_link = std.path.join(skills_dir, "alpha")
+        let beta_link = std.path.join(skills_dir, "beta")
+        let gamma_link = std.path.join(skills_dir, "gamma")
+        let external_link = std.path.join(skills_dir, "external")
+        std.sys.Fs.symlink(alpha_dir, alpha_link)?
+        std.sys.Fs.symlink(beta_dir, beta_link)?
+        std.sys.Fs.symlink(gamma_dir, gamma_link)?
+        std.sys.Fs.symlink(external_dir, external_link)?
+
+        let declared: Set<str> = Set.new()
+        let alpha_name: str = "alpha"
+        declared.insert(alpha_name.clone())
+
+        let stale = find_stale_managed_links(declared, cache_root, skills_dir)
+        assert stale.len() == 2
+        assert stale[0] == beta_link
+        assert stale[1] == gamma_link
+
+        let removed = prune_managed_links(declared, cache_root, skills_dir)
+        assert removed.len() == 2
+        assert removed[0].name == "beta"
+        assert removed[0].action == "removed"
+        assert removed[0].target == beta_link
+        assert removed[1].name == "gamma"
+        assert removed[1].action == "removed"
+        assert removed[1].target == gamma_link
+        assert !is_symlink(beta_link)
+        assert !is_symlink(gamma_link)
+        assert is_symlink(alpha_link)
+        assert is_symlink(external_link)
+        assert find_stale_managed_links(declared, cache_root, skills_dir).is_empty()
+    }
+}
+
+test "ensure_link rejects path escapes and unsafe names" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        create_skill_dir(std.path.join(cache_root, "owner/repo/skills/demo"))?
+        create_skill_dir(std.path.join(cache_root, "owner/sibling"))?
+
+        let escape = skill_manager.config.SkillRef { name: "escape", repo: "owner/repo", path: "../sibling" }
+        assert ensure_error(escape, cache_root, skills_dir).contains("escapes")
+
+        let slashed = skill_manager.config.SkillRef { name: "bad/name", repo: "owner/repo", path: "skills/demo" }
+        assert ensure_error(slashed, cache_root, skills_dir).contains("single link component")
+
+        let dotdot = skill_manager.config.SkillRef { name: "..", repo: "owner/repo", path: "skills/demo" }
+        assert ensure_error(dotdot, cache_root, skills_dir).contains("single link component")
+
+        assert !path_exists(std.path.join(skills_dir, "escape"))
+    }
+}
+
+test "ensure_link rejects targets without a skill directory or SKILL.md" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let empty_dir = std.path.join(cache_root, "owner/repo/skills/empty")
+        std.sys.Fs.make_dir_all(empty_dir)?
+
+        let no_file = skill_manager.config.SkillRef { name: "empty", repo: "owner/repo", path: "skills/empty" }
+        assert ensure_error(no_file, cache_root, skills_dir).contains("no SKILL.md")
+
+        let missing = skill_manager.config.SkillRef { name: "missing", repo: "owner/repo", path: "skills/missing" }
+        assert ensure_error(missing, cache_root, skills_dir).contains("not found")
+
+        assert !path_exists(std.path.join(skills_dir, "empty"))
+    }
+}

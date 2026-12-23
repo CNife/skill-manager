@@ -1,0 +1,220 @@
+namespace skill_manager.links
+
+pub struct LinkError {
+    pub message: str
+}
+
+pub struct LinkResult {
+    pub name: str
+    pub action: str
+    pub target: str
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    st.is_some()
+}
+
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.Dir
+    }
+    false
+}
+
+priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.File
+    }
+    false
+}
+
+pub fn is_symlink(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.Symlink
+    }
+    false
+}
+
+pub fn resolve_link_target(link: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let stored = std.sys.Fs.read_link(link)?
+    if stored.starts_with("/") {
+        return skill_manager.paths.resolve_best_effort(stored)
+    }
+    let parent: str = try {
+        std.path.parent(link)?
+    } catch {
+        NotFound => "."
+    }
+    skill_manager.paths.resolve_best_effort(std.path.join(parent, stored))
+}
+
+priv fn link_resolved_points_to(link: str, resolved_target: str) -> bool needs { std.sys.Fs } {
+    if !is_symlink(link) {
+        return false
+    }
+    let resolved: Option<str> = try {
+        .Some(resolve_link_target(link)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if resolved is .Some(actual) {
+        return actual == resolved_target
+    }
+    false
+}
+
+pub fn link_points_to(link: str, target: str) -> bool needs { std.sys.Fs } {
+    link_resolved_points_to(link, skill_manager.paths.resolve_best_effort(target))
+}
+
+pub fn is_managed_link(link: str, cache_root: str) -> bool needs { std.sys.Fs } {
+    if !is_symlink(link) {
+        return false
+    }
+    let resolved: Option<str> = try {
+        .Some(resolve_link_target(link)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(actual) = resolved else {
+        return false
+    }
+    let cache_resolved = skill_manager.paths.resolve_best_effort(cache_root)
+    actual != cache_resolved && skill_manager.paths.is_relative_to(actual, cache_resolved)
+}
+
+pub fn link_status(skill: skill_manager.config.SkillRef, cache_root: str, skills_dir: str) -> (str, str) needs { std.sys.Fs } {
+    let link = std.path.join(skills_dir, skill.name)
+    let target = skill_manager.paths.resolve_best_effort(std.path.join(std.path.join(cache_root, skill.repo), skill.path))
+    if is_symlink(link) {
+        let points = link_resolved_points_to(link, target)
+        let exists = path_exists(link)
+        if points && exists {
+            return ("linked", target)
+        }
+        if points {
+            return ("broken", target)
+        }
+        if exists {
+            return ("external", target)
+        }
+        return ("broken", target)
+    }
+    ("unlinked", target)
+}
+
+pub fn ensure_link(skill: skill_manager.config.SkillRef, cache_root: str, skills_dir: str) -> LinkResult needs { std.sys.Fs } fails { LinkError } {
+    if !skill_manager.config.is_safe_single_name(skill.name) {
+        fail LinkError { message: "skill name '${skill.name}' is not a safe single link component" }
+    }
+    let repo_root = skill_manager.paths.resolve_best_effort(std.path.join(cache_root, skill.repo))
+    let target = skill_manager.paths.resolve_best_effort(std.path.join(repo_root, skill.path))
+    if !skill_manager.paths.is_relative_to(target, repo_root) {
+        fail LinkError { message: "skill '${skill.name}' path '${skill.path}' escapes repo ${skill.repo}" }
+    }
+    if !path_is_dir(target) {
+        fail LinkError { message: "skill '${skill.name}' path '${skill.path}' not found in ${skill.repo}" }
+    }
+    if !path_is_file(std.path.join(target, "SKILL.md")) {
+        fail LinkError { message: "skill '${skill.name}': no SKILL.md at $target" }
+    }
+    let link = std.path.join(skills_dir, skill.name)
+    if is_symlink(link) {
+        if link_resolved_points_to(link, target) {
+            return LinkResult { name: skill.name.clone(), action: "exists", target: target.clone() }
+        }
+        if is_managed_link(link, cache_root) {
+            try {
+                std.sys.Fs.remove(link)?
+            } catch {
+                std.sys.IoError { path: p, .. } => fail LinkError { message: "failed to remove link $p" }
+            }
+            try {
+                std.sys.Fs.symlink(target, link)?
+            } catch {
+                std.sys.IoError { path: p, .. } => fail LinkError { message: "failed to create link $p" }
+            }
+            return LinkResult { name: skill.name.clone(), action: "updated", target: target.clone() }
+        }
+        return LinkResult { name: skill.name.clone(), action: "skipped", target: target.clone() }
+    }
+    if path_exists(link) {
+        return LinkResult { name: skill.name.clone(), action: "skipped", target: target.clone() }
+    }
+    try {
+        std.sys.Fs.make_dir_all(skills_dir)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail LinkError { message: "failed to create directory $p" }
+    }
+    try {
+        std.sys.Fs.symlink(target, link)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail LinkError { message: "failed to create link $p" }
+    }
+    LinkResult { name: skill.name.clone(), action: "created", target }
+}
+
+pub fn find_stale_managed_links(declared_names: Set<str>, cache_root: str, skills_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let stale: Vec<str> = []
+    let entries: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list(skills_dir)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(listed) = entries else {
+        return stale
+    }
+    listed.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in listed {
+        if !declared_names.contains(entry.name) {
+            let full = std.path.join(skills_dir, entry.name)
+            if is_managed_link(full, cache_root) {
+                stale.push(full)
+            }
+        }
+    }
+    stale
+}
+
+pub fn prune_managed_links(declared_names: Set<str>, cache_root: str, skills_dir: str) -> Vec<LinkResult> needs { std.sys.Fs } {
+    let removed: Vec<LinkResult> = []
+    for full in find_stale_managed_links(declared_names, cache_root, skills_dir) {
+        let name_opt: Option<str> = try {
+            .Some(std.path.file_name(full)?)
+        } catch {
+            NotFound => .None
+        }
+        if name_opt is .Some(name) {
+            let deleted: bool = try {
+                std.sys.Fs.remove(full)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            if deleted {
+                removed.push(LinkResult { name, action: "removed", target: full.clone() })
+            }
+        }
+    }
+    removed
+}

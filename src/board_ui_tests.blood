@@ -1,0 +1,434 @@
+namespace skill_manager.board_ui
+
+priv fn sample_board() -> skill_manager.board.Board {
+    skill_manager.board.Board {
+        scope: "project",
+        groups: [
+            skill_manager.board.BoardGroup {
+                repo: .Some("old/repo"),
+                rows: [
+                    skill_manager.board.BoardRow {
+                        name: "alpha",
+                        repo: "old/repo",
+                        path: "skills/alpha",
+                        description: "First skill",
+                        declared: true,
+                        link: "linked",
+                    },
+                    skill_manager.board.BoardRow {
+                        name: "beta",
+                        repo: "old/repo",
+                        path: "skills/beta",
+                        description: "Second skill",
+                    },
+                ],
+            },
+            skill_manager.board.BoardGroup {
+                repo: .Some("new/repo"),
+                rows: [
+                    skill_manager.board.BoardRow {
+                        name: "alpha",
+                        repo: "new/repo",
+                        path: "skills/alpha",
+                        description: "New alpha",
+                    },
+                    skill_manager.board.BoardRow {
+                        name: "gamma",
+                        repo: "new/repo",
+                        path: "skills/gamma",
+                    },
+                ],
+            },
+        ],
+    }
+}
+
+priv fn render_state(state: BoardUiState, cols: u16, rows: u16) -> tui.TestApp<u32> {
+    let app: tui.TestApp<u32> = tui.TestApp.new<u32>(cols, rows)
+    let _ = app.draw() { v => draw_board_state(mut v, state); }
+    app
+}
+
+priv fn key_event(code: u32, mods: u8) -> terminal.Event {
+    terminal.Event.Key { code, mods, kind: terminal.KEY_PRESS, key: code, us_key: .None }
+}
+
+test "board_section_title and board_row_title formats" {
+    let group = skill_manager.board.BoardGroup {
+        repo: .Some("old/repo"),
+        rows: [
+            skill_manager.board.BoardRow { name: "alpha", repo: "old/repo", path: "skills/alpha" },
+            skill_manager.board.BoardRow { name: "beta", repo: "old/repo", path: "skills/beta" },
+        ],
+    }
+    assert board_section_title(group) == "── old/repo (2) ──"
+    let tail = skill_manager.board.BoardGroup {
+        repo: .None,
+        rows: [
+            skill_manager.board.BoardRow { name: "ghost", repo: "gone/repo", path: "skills/ghost", declared: true, available: false },
+        ],
+    }
+    assert board_section_title(tail) == "── declared · not in cache (1) ──"
+
+    let plain = skill_manager.board.BoardRow { name: "alpha", repo: "old/repo", path: "skills/alpha" }
+    assert board_row_title(plain) == "alpha"
+
+    let conflict = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        enabled_globally: true,
+        global_conflict: true,
+    }
+    assert board_row_title(conflict) == "⚠ alpha"
+
+    let overlap = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        enabled_globally: true,
+    }
+    assert board_row_title(overlap) == "⊕ alpha"
+
+    let unavailable = skill_manager.board.BoardRow {
+        name: "ghost",
+        repo: "gone/repo",
+        path: "skills/ghost",
+        declared: true,
+        available: false,
+    }
+    assert board_row_title(unavailable) == "ghost  ·  gone/repo"
+
+    let broken = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        declared: true,
+        link: "broken",
+    }
+    assert board_row_title(broken) == "alpha  ·  link broken"
+    let unlinked = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        declared: true,
+        link: "unlinked",
+    }
+    assert board_row_title(unlinked) == "alpha  ·  not linked"
+    let external = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        declared: true,
+        link: "external",
+    }
+    assert board_row_title(external) == "alpha  ·  link outside this manager"
+    let linked = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        declared: true,
+        link: "linked",
+    }
+    assert board_row_title(linked) == "alpha"
+}
+
+test "board_row_description formats paths conflicts and descriptions" {
+    let plain = skill_manager.board.BoardRow { name: "alpha", repo: "old/repo", path: "skills/alpha" }
+    assert board_row_description(plain) == "skills/alpha"
+    let described = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        description: "Does things",
+    }
+    assert board_row_description(described) == "skills/alpha  ·  Does things"
+
+    let conflict_global = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        description: "desc",
+        global_conflict: true,
+    }
+    assert board_row_description(conflict_global) == "skills/alpha  ·  enabled globally from a different source  ·  desc"
+    let conflict_project = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        global_conflict: true,
+        other_scope_label: "project",
+    }
+    assert board_row_description(conflict_project) == "skills/alpha  ·  enabled in this project from a different source"
+    let overlap_global = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        enabled_globally: true,
+    }
+    assert board_row_description(overlap_global) == "skills/alpha  ·  also enabled globally (same source)"
+    let overlap_project = skill_manager.board.BoardRow {
+        name: "alpha",
+        repo: "old/repo",
+        path: "skills/alpha",
+        enabled_globally: true,
+        other_scope_label: "project",
+    }
+    assert board_row_description(overlap_project) == "skills/alpha  ·  also enabled in this project (same source)"
+
+    let unavailable = skill_manager.board.BoardRow {
+        name: "ghost",
+        repo: "gone/repo",
+        path: "skills/ghost",
+        declared: true,
+        available: false,
+    }
+    assert board_row_description(unavailable) == "declared from gone/repo:skills/ghost — not in cache"
+}
+
+test "clean_description strips ansi controls and collapses whitespace" {
+    assert clean_description("  hello\u{1b}[0m\t\nworld\u{7}  ") == "hello world"
+    assert clean_description("a\u{1b}[31;1mb\u{7}c\u{1}d") == "abcd"
+    assert clean_description("x\u{1b}[?25ly") == "x[?25ly"
+    assert clean_description("  \t\n ") == ""
+    assert clean_description("中文\u{1b}[0m词") == "中文词"
+}
+
+test "truncate_description respects display columns and wide characters" {
+    assert truncate_description("abcdefghij", 5u64) == "abcd…"
+    assert truncate_description("abcdefghij", 10u64) == "abcdefghij"
+    assert truncate_description("中文词", 5u64) == "中文…"
+    assert truncate_description("中文词", 3u64) == "中…"
+    assert truncate_description("中文词", 1u64) == ""
+    assert truncate_description("中文词", 0u64) == ""
+    assert truncate_description("  a\u{1b}[0m b  ", 20u64) == "a b"
+    assert truncate_description("ab cd", 4u64) == "ab…"
+    assert truncate_description("a b c", 4u64) == "a b…"
+}
+
+test "board state navigation skips headers and wraps" {
+    let board = sample_board()
+    let state = BoardUiState.from_board(board)
+    assert state.pointed == 1u64
+    state.move_down()
+    assert state.pointed == 2u64
+    state.move_down()
+    assert state.pointed == 4u64
+    state.move_up()
+    assert state.pointed == 2u64
+    state.move_up()
+    assert state.pointed == 1u64
+    state.move_up()
+    assert state.pointed == 5u64
+    state.move_down()
+    assert state.pointed == 1u64
+}
+
+test "board state filters case-insensitively and falls back when nothing matches" {
+    let board = sample_board()
+    let state = BoardUiState.from_board(board)
+    state.move_down()
+    assert state.pointed == 2u64
+    state.handle_char('z')
+    assert state.filter == "z"
+    let (entries, found) = filtered_entries(state.board, state.filter)
+    assert !found && entries.len() == 6u64
+    assert state.pointed == 1u64
+    state.handle_backspace()
+    assert state.filter == ""
+    assert state.pointed == 1u64
+    state.handle_char('G')
+    assert state.filter == "G"
+    let (entries2, found2) = filtered_entries(state.board, state.filter)
+    assert found2 && entries2.len() == 1u64 && !entries2[0].is_header
+    assert entries2[0].title == "gamma"
+    assert state.pointed == 0u64
+    state.handle_char(' ')
+    assert state.filter == "G"
+    state.handle_char(233u32)
+    assert state.filter == "G"
+    let state2 = BoardUiState.from_board(sample_board())
+    state2.handle_char('o')
+    state2.handle_char('l')
+    state2.handle_char('d')
+    assert state2.filter == "old"
+    let (entries3, found3) = filtered_entries(state2.board, state2.filter)
+    assert found3 && entries3.len() == 1u64 && entries3[0].is_header
+    assert state2.pointed == 0u64
+}
+
+test "board state filter seeks first non-header row" {
+    let board = skill_manager.board.Board {
+        scope: "project",
+        groups: [
+            skill_manager.board.BoardGroup {
+                repo: .Some("old/repo"),
+                rows: [
+                    skill_manager.board.BoardRow { name: "gone", repo: "old/repo", path: "skills/gone", declared: true, available: false },
+                ],
+            },
+        ],
+    }
+    let state = BoardUiState.from_board(board)
+    state.handle_char('o')
+    state.handle_char('l')
+    state.handle_char('d')
+    assert state.filter == "old"
+    let (entries, found) = filtered_entries(state.board, state.filter)
+    assert found && entries.len() == 2u64
+    assert entries[0].is_header && !entries[1].is_header
+    assert state.pointed == 1u64
+}
+
+test "board state toggles rows and swaps same-name sources" {
+    let board = sample_board()
+    let state = BoardUiState.from_board(board)
+    let (a0, r0) = state.unsaved_counts()
+    assert a0 == 0u64 && r0 == 0u64
+    assert state.header_text() == "? Skills (project scope) (type · ↑↓ · space · enter=apply · Esc/Ctrl-C)"
+    state.toggle()
+    assert state.selected_in_display_order().len() == 0u64
+    let (a1, r1) = state.unsaved_counts()
+    assert a1 == 0u64 && r1 == 1u64
+    assert state.header_text().contains("unsaved +0 −1")
+    state.toggle()
+    let (a2, r2) = state.unsaved_counts()
+    assert a2 == 0u64 && r2 == 0u64
+    state.move_down()
+    state.move_down()
+    assert state.pointed == 4u64
+    state.toggle()
+    let selected = state.selected_in_display_order()
+    assert selected.len() == 1u64 && selected[0] == "new/repo:skills/alpha"
+    let (a3, r3) = state.unsaved_counts()
+    assert a3 == 1u64 && r3 == 1u64
+    assert state.header_text() == "? Skills (project scope) unsaved +1 −1 (type · ↑↓ · space · enter=apply · Esc/Ctrl-C)"
+    state.toggle()
+    let (a4, r4) = state.unsaved_counts()
+    assert a4 == 0u64 && r4 == 1u64
+    assert state.header_text().contains("unsaved +0 −1")
+}
+
+test "board state keeps full display order for submitted selection" {
+    let board = sample_board()
+    let state = BoardUiState.from_board(board)
+    state.move_down()
+    state.toggle()
+    assert state.pointed == 2u64
+    state.move_down()
+    assert state.pointed == 4u64
+    state.toggle()
+    let picked = state.selected_in_display_order()
+    assert picked.len() == 2u64
+    assert picked[0] == "old/repo:skills/beta"
+    assert picked[1] == "new/repo:skills/alpha"
+    state.handle_char('n')
+    assert state.filter == "n"
+    let filtered_picked = state.selected_in_display_order()
+    assert filtered_picked.len() == 2u64
+    assert filtered_picked[0] == "old/repo:skills/beta"
+    assert filtered_picked[1] == "new/repo:skills/alpha"
+    let (added, removed) = state.unsaved_counts()
+    assert added == 2u64 && removed == 1u64
+}
+
+test "board state escape clears filter before cancelling" {
+    let board = sample_board()
+    let state = BoardUiState.from_board(board)
+    assert state.handle_escape()
+    state.handle_char('a')
+    state.handle_char('z')
+    assert state.filter == "az"
+    state.move_down()
+    let before = state.selected_in_display_order().len()
+    let cancelled = state.handle_escape()
+    assert !cancelled
+    assert state.filter.is_empty()
+    assert state.pointed == 1u64
+    assert state.selected_in_display_order().len() == before
+    assert state.handle_escape()
+}
+
+test "board key handler submits cancels and moves" {
+    let state = BoardUiState.from_board(sample_board())
+    state.move_down()
+    state.toggle()
+    let enter = key_event(terminal.KEY_ENTER, 0u8)
+    let act = run_on_event(mut state, enter, [])
+    assert act is tui.Action.Quit
+    assert state.submitted
+    let picked = state.selected_in_display_order()
+    assert picked.len() == 2u64
+    assert picked[0] == "old/repo:skills/alpha"
+    assert picked[1] == "old/repo:skills/beta"
+
+    let state2 = BoardUiState.from_board(sample_board())
+    state2.handle_char('x')
+    let ctrl_c = key_event(99u32, terminal.MOD_CTRL)
+    let act2 = run_on_event(mut state2, ctrl_c, [])
+    assert act2 is tui.Action.Quit && state2.cancelled
+
+    let state3 = BoardUiState.from_board(sample_board())
+    state3.handle_char('a')
+    let esc = key_event(terminal.KEY_ESCAPE, 0u8)
+    let act3 = run_on_event(mut state3, esc, [])
+    assert act3 is tui.Action.Redraw && state3.filter.is_empty()
+    let act4 = run_on_event(mut state3, esc, [])
+    assert act4 is tui.Action.Quit && state3.cancelled
+
+    let state4 = BoardUiState.from_board(sample_board())
+    assert state4.pointed == 1u64
+    let down = key_event(terminal.KEY_DOWN, 0u8)
+    let act5 = run_on_event(mut state4, down, [])
+    assert act5 is tui.Action.Redraw && state4.pointed == 2u64
+    let ctrl_n = key_event(110u32, terminal.MOD_CTRL)
+    let act6 = run_on_event(mut state4, ctrl_n, [])
+    assert act6 is tui.Action.Redraw && state4.pointed == 4u64
+    let up = key_event(terminal.KEY_UP, 0u8)
+    let act7 = run_on_event(mut state4, up, [])
+    assert act7 is tui.Action.Redraw && state4.pointed == 2u64
+    let ctrl_p = key_event(112u32, terminal.MOD_CTRL)
+    let act8 = run_on_event(mut state4, ctrl_p, [])
+    assert act8 is tui.Action.Redraw && state4.pointed == 1u64
+}
+
+test "board render shows header markers descriptions and search bar" {
+    let state = BoardUiState.from_board(sample_board())
+    let app = render_state(state, 100u16, 12u16)
+    let text = app.text()
+    assert text.contains("? Skills (project scope) (type · ↑↓ · space · enter=apply · Esc/Ctrl-C)")
+    assert text.contains("── old/repo (2) ──")
+    assert text.contains("── new/repo (2) ──")
+    assert text.contains("❯ ● alpha")
+    assert text.contains("   ○ beta")
+    assert text.contains("skills/alpha · First skill")
+
+    let state2 = BoardUiState.from_board(sample_board())
+    state2.handle_char('z')
+    let app2 = render_state(state2, 80u16, 10u16)
+    let text2 = app2.text()
+    assert text2.contains("/ z...")
+    assert text2.contains("── new/repo (2) ──")
+    assert text2.contains("❯ ● alpha")
+
+    let state3 = BoardUiState.from_board(sample_board())
+    state3.handle_char('b')
+    state3.handle_char('e')
+    let app3 = render_state(state3, 80u16, 10u16)
+    let text3 = app3.text()
+    assert text3.contains("beta") && !text3.contains("gamma")
+    assert text3.contains("/ be...")
+}
+
+test "board render scrolls to keep pointed row visible" {
+    let state = BoardUiState.from_board(sample_board())
+    state.move_down()
+    state.move_down()
+    state.move_down()
+    assert state.pointed == 5u64
+    let app = render_state(state, 60u16, 4u16)
+    let text = app.text()
+    assert text.contains("gamma")
+    assert text.contains("❯ ○ gamma")
+    assert !text.contains("── old/repo")
+}

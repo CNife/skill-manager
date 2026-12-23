@@ -1,0 +1,130 @@
+namespace skill_manager.paths
+
+pub const APP_NAME: str = "skill-manager"
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(v) && !v.is_empty() {
+        return v
+    }
+    "."
+}
+
+pub fn current_dir() -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.resolve(".")?
+    } catch {
+        std.sys.IoError { .. } => "."
+    }
+}
+
+priv fn xdg_base(env_var: str, default_subdir: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(env_var) is .Some(v) && !v.is_empty() {
+        return v
+    }
+    std.path.join(home_dir(), default_subdir)
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    std.path.join(xdg_base("XDG_CONFIG_HOME", ".config"), APP_NAME)
+}
+
+pub fn config_file() -> str needs { std.sys.Env } {
+    std.path.join(config_dir(), "config.json")
+}
+
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(xdg_base("XDG_CACHE_HOME", ".cache"), APP_NAME)
+}
+
+pub fn repos_cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(cache_dir(), "repos")
+}
+
+pub fn project_config_path(project_dir: str) -> str {
+    std.path.join(project_dir, ".skill-manager.json")
+}
+
+pub fn project_skills_dir(project_dir: str) -> str {
+    std.path.join(std.path.join(project_dir, ".agents"), "skills")
+}
+
+pub fn global_skills_config_path() -> str needs { std.sys.Env } {
+    std.path.join(home_dir(), ".skill-manager.json")
+}
+
+pub fn global_skills_dir() -> str needs { std.sys.Env } {
+    std.path.join(std.path.join(home_dir(), ".agents"), "skills")
+}
+
+pub fn is_absolute(path: str) -> bool {
+    path.starts_with("/")
+}
+
+pub fn resolve_best_effort(path: str) -> str needs { std.sys.Fs } {
+    let abs = if is_absolute(path) {
+        path.clone()
+    } else {
+        std.path.join(current_dir(), path)
+    }
+    try {
+        std.path.resolve(abs)?
+    } catch {
+        std.sys.IoError { .. } => std.path.normalize(abs)
+    }
+}
+
+pub fn is_relative_to(path: str, base: str) -> bool {
+    let p = trim_trailing_slashes(path)
+    let b = trim_trailing_slashes(base)
+    if p == b {
+        return true
+    }
+    if b == "/" {
+        return p.starts_with("/")
+    }
+    if !p.starts_with(b) {
+        return false
+    }
+    p.len() > b.len() && p.byte(b.len()) == '/'
+}
+
+pub fn trim_trailing_slashes(path: str) -> str {
+    let end: u64 = path.len()
+    loop (e: u64 = end) {
+        if e <= 1 {
+            break path[0..e].clone()
+        }
+        if path.byte(e - 1) == '/' {
+            continue(e - 1)
+        }
+        break path[0..e].clone()
+    }
+}
+
+pub fn collapse_home(path: str, home: str) -> str {
+    let h = trim_trailing_slashes(home)
+    if h.is_empty() || h == "/" {
+        return path.clone()
+    }
+    if path == h {
+        return "~"
+    }
+    if path.starts_with(h) && path.len() > h.len() && path.byte(h.len()) == '/' {
+        let out: str = "~"
+        out.push(path[h.len()..])
+        return out
+    }
+    path.clone()
+}
+
+pub fn display_path(path: str, cwd: str, home: str) -> str {
+    let p = trim_trailing_slashes(path)
+    let c = trim_trailing_slashes(cwd)
+    if !c.is_empty() && p != c && is_relative_to(p, c) {
+        let prefix_len = if c == "/" { 1u64 } else { c.len() + 1 }
+        if prefix_len < p.len() {
+            return p[prefix_len..].clone()
+        }
+    }
+    collapse_home(p, home)
+}

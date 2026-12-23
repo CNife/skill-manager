@@ -1,0 +1,205 @@
+namespace skill_manager.scanner
+
+priv fn skill_text(name: str, description: str) -> str {
+    "---\nname: $name\ndescription: $description\n---\n# $name\n"
+}
+
+priv fn skill_text_extra(name: str, description: str, extra: str) -> str {
+    "---\nname: $name\ndescription: $description\n${extra}---\n# $name\n"
+}
+
+priv fn write_skill(root: str, rel: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = if rel == "." {
+        root.clone()
+    } else {
+        std.path.join(root, rel)
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "SKILL.md"), content)?
+}
+
+priv fn write_skill_bytes(root: str, rel: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = if rel == "." {
+        root.clone()
+    } else {
+        std.path.join(root, rel)
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(std.path.join(dir, "SKILL.md"), bytes)?
+}
+
+priv fn found_names(found: Vec<ScannedSkill>) -> Vec<str> {
+    let names: Vec<str> = []
+    for skill in found {
+        names.push(skill.name.clone())
+    }
+    names
+}
+
+test "scan regular skills sorted" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        std.sys.write_text(std.path.join(root, "README.md"), "# readme")?
+        write_skill(root, "skills/beta", skill_text("beta", "Beta skill"))?
+        write_skill(root, "skills/alpha", skill_text("alpha", "Alpha skill"))?
+        write_skill(root, "skills/zeta/sub", skill_text("zeta", "Zeta skill"))?
+        let found = scan_skills(root, false)
+        assert found.len() == 3
+        assert found[0].name == "alpha"
+        assert found[0].path == "skills/alpha"
+        assert found[0].description == "Alpha skill"
+        assert found[1].name == "beta"
+        assert found[1].path == "skills/beta"
+        assert found[1].description == "Beta skill"
+        assert found[2].name == "zeta"
+        assert found[2].path == "skills/zeta/sub"
+        assert found[2].description == "Zeta skill"
+    }
+}
+
+test "scan filters hidden and noise directories by default" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        write_skill(root, "skills/active", skill_text("active", "Active skill"))?
+        write_skill(root, ".hidden/skill", skill_text("hidden", "Hidden skill"))?
+        write_skill(root, "node_modules/pkg", skill_text("nm", "Noise skill"))?
+        write_skill(root, "dist/pkg", skill_text("dist", "Noise skill"))?
+        write_skill(root, "build/pkg", skill_text("build", "Noise skill"))?
+        write_skill(root, "__pycache__/pkg", skill_text("pycache", "Noise skill"))?
+        let default_found = scan_skills(root, false)
+        assert default_found.len() == 1
+        assert default_found[0].name == "active"
+        let all_found = scan_skills(root, true)
+        assert all_found.len() == 6
+        let names = found_names(all_found)
+        assert names.contains("active")
+        assert names.contains("hidden")
+        assert names.contains("nm")
+        assert names.contains("dist")
+        assert names.contains("build")
+        assert names.contains("pycache")
+    }
+}
+
+test "internal skills hidden by default and included with all" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        write_skill(root, "skills/secret", skill_text_extra("secret", "Secret skill", "metadata:\n  internal: true\n"))?
+        write_skill(root, "skills/string-true", skill_text_extra("string-true", "String skill", "metadata:\n  internal: \"true\"\n"))?
+        write_skill(root, "skills/yes-true", skill_text_extra("yes-true", "Yes skill", "metadata:\n  internal: yes\n"))?
+        write_skill(root, "skills/public", skill_text("public", "Public skill"))?
+        let default_found = scan_skills(root, false)
+        assert default_found.len() == 3
+        let names = found_names(default_found)
+        assert !names.contains("secret")
+        assert names.contains("string-true")
+        assert names.contains("yes-true")
+        assert names.contains("public")
+        let all_found = scan_skills(root, true)
+        assert all_found.len() == 4
+        assert found_names(all_found).contains("secret")
+    }
+}
+
+test "skill root truncates nested skills" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        write_skill(root, "skills/parent", skill_text("parent", "Parent skill"))?
+        write_skill(root, "skills/parent/child", skill_text("child", "Child skill"))?
+        write_skill(root, "skills/badroot", "---\nname: badroot\n---\n# bad\n")?
+        write_skill(root, "skills/badroot/validchild", skill_text("validchild", "Valid child"))?
+        write_skill(root, "skills/internalroot", skill_text_extra("internalroot", "Internal root", "metadata:\n  internal: true\n"))?
+        write_skill(root, "skills/internalroot/child2", skill_text("child2", "Child two"))?
+        let default_found = scan_skills(root, false)
+        assert default_found.len() == 1
+        assert default_found[0].name == "parent"
+        let all_found = scan_skills(root, true)
+        assert all_found.len() == 2
+        let names = found_names(all_found)
+        assert names.contains("parent")
+        assert names.contains("internalroot")
+        assert !names.contains("child")
+        assert !names.contains("child2")
+        assert !names.contains("validchild")
+        assert !names.contains("badroot")
+    }
+}
+
+test "skill at repo root has dot path" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        write_skill(root, ".", skill_text("root-skill", "Root skill"))?
+        write_skill(root, "nested/child", skill_text("child", "Child skill"))?
+        let default_found = scan_skills(root, false)
+        assert default_found.len() == 1
+        assert default_found[0].name == "root-skill"
+        assert default_found[0].path == "."
+        assert default_found[0].description == "Root skill"
+        assert scan_skills(root, true).len() == 1
+    }
+}
+
+test "skill name must be single path segment" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        write_skill(root, "skills/evil", "---\nname: ../../evil\ndescription: evil skill\n---\n# evil\n")?
+        write_skill(root, "skills/slashed", "---\nname: foo/bar\ndescription: slash skill\n---\n# slash\n")?
+        write_skill(root, "skills/dotdot", "---\nname: ..\ndescription: dotdot skill\n---\n# dotdot\n")?
+        write_skill(root, "skills/ok", skill_text("ok", "Ok skill"))?
+        let found = scan_skills(root, true)
+        assert found.len() == 1
+        assert found[0].name == "ok"
+        assert qualify_skill_file(std.path.join(root, "skills/evil/SKILL.md")).is_none()
+        assert qualify_skill_file(std.path.join(root, "skills/slashed/SKILL.md")).is_none()
+        assert qualify_skill_file(std.path.join(root, "skills/dotdot/SKILL.md")).is_none()
+    }
+}
+
+test "invalid utf8 skill file is ignored" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let bytes = std.bytes.of_str("---\nname: bad\ndescription: bad skill\n---\n")
+        bytes.push(255)
+        write_skill_bytes(root, "skills/bad", bytes)?
+        write_skill(root, "skills/good", skill_text("good", "Good skill"))?
+        let found = scan_skills(root, false)
+        assert found.len() == 1
+        assert found[0].name == "good"
+        assert qualify_skill_file(std.path.join(root, "skills/bad/SKILL.md")).is_none()
+    }
+}
+
+test "frontmatter parsing quirks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path()
+        let crlf = "---\r\nname: \"quoted\"\r\ndescription: 'Single quoted'\r\n# comment\r\n  name: ignored\r\nname: final\r\nmetadata: inline\r\n---\r\n"
+        write_skill(root, "skills/crlf", crlf)?
+        write_skill(root, "skills/open", "---\nname: open\ndescription: missing close\n")?
+        write_skill(root, "skills/inline", "---\nname: meta-inline\ndescription: has inline metadata\nmetadata: yes\n---\n")?
+        write_skill(root, "skills/nodesc", "---\nname: nodesc\n---\n# nodesc\n")?
+        let found = scan_skills(root, false)
+        assert found.len() == 2
+        assert found[0].name == "final"
+        assert found[0].path == "skills/crlf"
+        assert found[0].description == "Single quoted"
+        assert found[1].name == "meta-inline"
+        assert found[1].path == "skills/inline"
+        assert found[1].description == "has inline metadata"
+    }
+}

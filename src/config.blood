@@ -1,0 +1,422 @@
+namespace skill_manager.config
+
+pub struct ConfigError {
+    pub message: str
+}
+
+@derive(Eq)
+pub struct SkillRef {
+    pub name: str
+    pub repo: str
+    pub path: str
+}
+
+pub struct SkillDeclarations {
+    pub skills: Vec<SkillRef>
+}
+
+@derive(Eq)
+pub struct Source {
+    pub repo: str
+    pub commit: str
+    pub url: str
+}
+
+pub struct GlobalConfig {
+    pub sources: Map<str, Source>
+}
+
+pub fn SkillDeclarations.empty() -> SkillDeclarations {
+    SkillDeclarations { skills: [] }
+}
+
+pub fn GlobalConfig.empty() -> GlobalConfig {
+    GlobalConfig { sources: Map.new() }
+}
+
+pub fn derived_sources(cfg: SkillDeclarations) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let repos: Vec<str> = []
+    for skill in cfg.skills {
+        if !seen.contains(skill.repo) {
+            seen.insert(skill.repo.clone())
+            repos.push(skill.repo.clone())
+        }
+    }
+    repos
+}
+
+pub fn is_safe_single_name(name: str) -> bool {
+    if name.is_empty() || name == "." || name == ".." {
+        return false
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '/' || b == 0 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_safe_repo_component(value: str) -> bool {
+    if value.is_empty() || value == "." || value == ".." {
+        return false
+    }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let is_alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let is_digit = c >= '0' && c <= '9'
+        let is_punct = c == '.' || c == '_' || c == '-'
+        if !is_alpha && !is_digit && !is_punct {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_valid_repo(repo: str) -> bool {
+    let parts = repo.split("/")
+    if parts.len() != 2 {
+        return false
+    }
+    is_safe_repo_component(parts[0]) && is_safe_repo_component(parts[1])
+}
+
+pub fn is_valid_skill_path(skill_path: str) -> bool {
+    if skill_path == "." {
+        return true
+    }
+    if skill_path.is_empty() || skill_path.starts_with("/") {
+        return false
+    }
+    for i in 0..skill_path.len() {
+        if skill_path.byte(i) == '\\' {
+            return false
+        }
+    }
+    let segments = skill_path.split("/")
+    for seg in segments {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return false
+        }
+    }
+    true
+}
+
+pub fn validate_name(name: str, path: str) fails { ConfigError } {
+    if !is_safe_single_name(name) {
+        fail ConfigError { message: "skill name '$name' must be a single path component in $path" }
+    }
+}
+
+pub fn validate_repo_in(repo: str, name: str, path: str) fails { ConfigError } {
+    if !is_valid_repo(repo) {
+        fail ConfigError { message: "skill '$name' repo '$repo' must be safe 'owner/repo' in $path" }
+    }
+}
+
+pub fn validate_repo(repo: str, context: str) fails { ConfigError } {
+    if !is_valid_repo(repo) {
+        fail ConfigError { message: "invalid repo '$repo': must be 'owner/repo' ($context)" }
+    }
+}
+
+pub fn validate_path(skill_path: str, name: str, path: str) fails { ConfigError } {
+    if !is_valid_skill_path(skill_path) {
+        fail ConfigError { message: "skill '$name' path '$skill_path' must be a relative repo-internal directory in $path" }
+    }
+}
+
+priv fn parse_skill_cursor(item: std.json.Cursor, path: str) -> SkillRef fails { ConfigError } {
+    let kind = try { item.kind()? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    if !(kind is std.json.Kind.Object) {
+        fail ConfigError { message: "each skill must be an object in $path" }
+    }
+    let name_opt = try { item.opt_field("name")? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    let .Some(name_cur) = name_opt else {
+        fail ConfigError { message: "skill entry missing 'name' in $path" }
+    }
+    let name = try { name_cur.as_str()? } catch {
+        _ => fail ConfigError { message: "skill entry missing 'name' in $path" }
+    }
+    if name.is_empty() {
+        fail ConfigError { message: "skill entry missing 'name' in $path" }
+    }
+
+    let repo_opt = try { item.opt_field("repo")? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    let .Some(repo_cur) = repo_opt else {
+        fail ConfigError { message: "skill '$name' missing 'repo' in $path" }
+    }
+    let repo = try { repo_cur.as_str()? } catch {
+        _ => fail ConfigError { message: "skill '$name' missing 'repo' in $path" }
+    }
+    if repo.is_empty() {
+        fail ConfigError { message: "skill '$name' missing 'repo' in $path" }
+    }
+
+    let sp_opt = try { item.opt_field("path")? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    let .Some(sp_cur) = sp_opt else {
+        fail ConfigError { message: "skill '$name' missing 'path' in $path" }
+    }
+    let skill_path = try { sp_cur.as_str()? } catch {
+        _ => fail ConfigError { message: "skill '$name' missing 'path' in $path" }
+    }
+    if skill_path.is_empty() {
+        fail ConfigError { message: "skill '$name' missing 'path' in $path" }
+    }
+
+    validate_name(name, path)?
+    validate_repo_in(repo, name, path)?
+    validate_path(skill_path, name, path)?
+    SkillRef { name, repo, path: skill_path }
+}
+
+priv fn check_duplicate_names(skills: Vec<SkillRef>, path: str) fails { ConfigError } {
+    let seen: Set<str> = Set.new()
+    for skill in skills {
+        if seen.contains(skill.name) {
+            fail ConfigError { message: "duplicate skill name '${skill.name}' in $path" }
+        }
+        seen.insert(skill.name.clone())
+    }
+}
+
+pub fn load_skill_declarations(path: str, label: str) -> SkillDeclarations needs { std.sys.Fs } fails { ConfigError } {
+    let st = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { .. } => fail ConfigError { message: "$label not found: $path" }
+    }
+    if !(st.kind is std.sys.FileKind.File) {
+        fail ConfigError { message: "$label not found: $path" }
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path: p, .. } => fail ConfigError { message: "failed to read $label: $p" }
+        std.Malformed { .. } => fail ConfigError { message: "invalid UTF-8 in $path" }
+    }
+    parse_skill_declarations_text(text, path, label)?
+}
+
+pub fn parse_skill_declarations_text(text: str, path: str, label: str) -> SkillDeclarations fails { ConfigError } {
+    let root = std.json.Cursor.new(text)
+    let root_kind = try { root.kind()? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    if !(root_kind is std.json.Kind.Object) {
+        fail ConfigError { message: "$label must be a JSON object in $path" }
+    }
+    let skills_opt = try { root.opt_field("skills")? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    let .Some(skills_cur) = skills_opt else {
+        fail ConfigError { message: "$label missing 'skills' list in $path" }
+    }
+    let skills_kind = try { skills_cur.kind()? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    if !(skills_kind is std.json.Kind.Array) {
+        fail ConfigError { message: "$label missing 'skills' list in $path" }
+    }
+    let skills: Vec<SkillRef> = []
+    let iter = skills_cur
+    loop () {
+        let next_opt = try { iter.next_elem()? } catch {
+            e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+        }
+        let .Some(elem) = next_opt else { break }
+        skills.push(parse_skill_cursor(elem, path)?)
+        continue()
+    }
+    check_duplicate_names(skills, path)?
+    SkillDeclarations { skills }
+}
+
+pub fn load_global_config(path: str) -> GlobalConfig needs { std.sys.Fs } fails { ConfigError } {
+    let st_opt: Option<std.sys.Stat> = try {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        .Some(st)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(st) = st_opt else {
+        return GlobalConfig.empty()
+    }
+    if !(st.kind is std.sys.FileKind.File) {
+        return GlobalConfig.empty()
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path: p, .. } => fail ConfigError { message: "failed to read global config: $p" }
+        std.Malformed { .. } => fail ConfigError { message: "invalid UTF-8 in $path" }
+    }
+    parse_global_config_text(text, path)?
+}
+
+pub fn parse_global_config_text(text: str, path: str) -> GlobalConfig fails { ConfigError } {
+    let root = std.json.Cursor.new(text)
+    let root_kind = try { root.kind()? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    if !(root_kind is std.json.Kind.Object) {
+        fail ConfigError { message: "global config must be a JSON object in $path" }
+    }
+    let sources_opt = try { root.opt_field("sources")? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    let .Some(sources_cur) = sources_opt else {
+        return GlobalConfig.empty()
+    }
+    let sources_kind = try { sources_cur.kind()? } catch {
+        e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+    }
+    if !(sources_kind is std.json.Kind.Object) {
+        fail ConfigError { message: "global config 'sources' must be an object in $path" }
+    }
+    let sources: Map<str, Source> = Map.new()
+    let iter = sources_cur
+    loop () {
+        let f_opt = try { iter.next_field()? } catch {
+            e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+        }
+        let .Some(fld) = f_opt else { break }
+        let repo = try { fld.key_str()? } catch {
+            e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+        }
+        let val_kind = try { fld.value.kind()? } catch {
+            e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+        }
+        if !(val_kind is std.json.Kind.Object) {
+            fail ConfigError { message: "global config source '$repo' must be an object in $path" }
+        }
+        let commit_opt = try { fld.value.opt_field("commit")? } catch {
+            e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+        }
+        let commit = if commit_opt is .Some(cc) {
+            try { cc.as_str()? } catch {
+                _ => fail ConfigError { message: "global config source '$repo' has non-string fields in $path" }
+            }
+        } else {
+            ""
+        }
+        let url_opt = try { fld.value.opt_field("url")? } catch {
+            e => fail ConfigError { message: "invalid JSON in $path: ${e.format()}" }
+        }
+        let url = if url_opt is .Some(uc) {
+            try { uc.as_str()? } catch {
+                _ => fail ConfigError { message: "global config source '$repo' has non-string fields in $path" }
+            }
+        } else {
+            ""
+        }
+        sources.insert(repo.clone(), Source { repo, commit, url })
+        continue()
+    }
+    GlobalConfig { sources }
+}
+
+priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+}
+
+pub fn encode_skill_declarations_json(cfg: SkillDeclarations) -> std.bytes.Bytes {
+    let sorted: Vec<SkillRef> = []
+    for s in cfg.skills {
+        sorted.push(s.clone())
+    }
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let out = std.bytes.Bytes.new()
+    if sorted.is_empty() {
+        out.push_str("{\n  \"skills\": []\n}\n")
+        return out
+    }
+    out.push_str("{\n  \"skills\": [\n")
+    for i in 0..sorted.len() {
+        let s = sorted[i]
+        out.push_str("    {\n      \"name\": ")
+        push_json_str(mut out, s.name)
+        out.push_str(",\n      \"path\": ")
+        push_json_str(mut out, s.path)
+        out.push_str(",\n      \"repo\": ")
+        push_json_str(mut out, s.repo)
+        out.push_str("\n    }")
+        if i + 1 < sorted.len() {
+            out.push_byte(',')
+        }
+        out.push_byte('\n')
+    }
+    out.push_str("  ]\n}\n")
+    out
+}
+
+pub fn encode_global_config_json(cfg: GlobalConfig) -> std.bytes.Bytes {
+    let keys: Vec<str> = []
+    for k in cfg.sources.keys_view() {
+        keys.push(k.clone())
+    }
+    keys.sort()
+    let out = std.bytes.Bytes.new()
+    if keys.is_empty() {
+        out.push_str("{\n  \"sources\": {}\n}\n")
+        return out
+    }
+    out.push_str("{\n  \"sources\": {\n")
+    for i in 0..keys.len() {
+        let repo = keys[i]
+        if cfg.sources.get_view(repo) is .Some(src) {
+            out.push_str("    ")
+            push_json_str(mut out, repo)
+            out.push_str(": {\n      \"commit\": ")
+            push_json_str(mut out, src.commit)
+            out.push_str(",\n      \"url\": ")
+            push_json_str(mut out, src.url)
+            out.push_str("\n    }")
+            if i + 1 < keys.len() {
+                out.push_byte(',')
+            }
+            out.push_byte('\n')
+        }
+    }
+    out.push_str("  }\n}\n")
+    out
+}
+
+priv fn ensure_parent_dir(path: str) needs { std.sys.Fs } fails { ConfigError } {
+    let parent_opt: Option<str> = try {
+        .Some(std.path.parent(path)?)
+    } catch {
+        NotFound => .None
+    }
+    if parent_opt is .Some(dir) && !dir.is_empty() {
+        try {
+            std.sys.Fs.make_dir_all(dir)?
+        } catch {
+            std.sys.IoError { path: p, .. } => fail ConfigError { message: "failed to create directory: $p" }
+        }
+    }
+}
+
+pub fn save_skill_declarations(path: str, cfg: SkillDeclarations) needs { std.sys.Fs } fails { ConfigError } {
+    ensure_parent_dir(path)?
+    let data = encode_skill_declarations_json(cfg)
+    try {
+        std.sys.Fs.write_atomic(path, data)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail ConfigError { message: "failed to write $p" }
+    }
+}
+
+pub fn save_global_config(path: str, cfg: GlobalConfig) needs { std.sys.Fs } fails { ConfigError } {
+    ensure_parent_dir(path)?
+    let data = encode_global_config_json(cfg)
+    try {
+        std.sys.Fs.write_atomic(path, data)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail ConfigError { message: "failed to write $p" }
+    }
+}

@@ -1,0 +1,133 @@
+namespace skill_manager.board
+
+pub struct BoardError {
+    pub message: str
+}
+
+pub struct BoardRow {
+    pub name: str
+    pub repo: str
+    pub path: str
+    pub description: str = ""
+    pub declared: bool = false
+    pub link: str = "unlinked"
+    pub enabled_globally: bool = false
+    pub global_conflict: bool = false
+    pub other_scope_label: str = "global"
+    pub available: bool = true
+}
+
+pub fn BoardRow.key(r: BoardRow) -> str {
+    "${r.repo}:${r.path}"
+}
+
+pub struct BoardGroup {
+    pub repo: Option<str>
+    pub rows: Vec<BoardRow>
+}
+
+pub struct Board {
+    pub scope: str
+    pub groups: Vec<BoardGroup>
+}
+
+pub fn Board.is_empty(b: Board) -> bool {
+    b.groups.is_empty()
+}
+
+pub fn Board.all_rows(b: Board) -> Vec<BoardRow> {
+    let rows: Vec<BoardRow> = []
+    for group in b.groups {
+        for row in group.rows {
+            rows.push(row.clone())
+        }
+    }
+    rows
+}
+
+pub struct BoardPlan {
+    pub enable: Vec<skill_manager.config.SkillRef>
+    pub disable: Vec<skill_manager.config.SkillRef>
+}
+
+pub fn BoardPlan.is_empty(p: BoardPlan) -> bool {
+    p.enable.is_empty() && p.disable.is_empty()
+}
+
+pub fn counts(board: Board, selected_keys: Vec<str>) -> (u64, u64) {
+    let chosen: Set<str> = Set.new()
+    for key in selected_keys {
+        chosen.insert(key.clone())
+    }
+    let added: u64 = 0
+    let removed: u64 = 0
+    for group in board.groups {
+        for row in group.rows {
+            let key = BoardRow.key(row)
+            if chosen.contains(key) {
+                if !row.declared {
+                    added += 1
+                }
+            } else if row.declared {
+                removed += 1
+            }
+        }
+    }
+    (added, removed)
+}
+
+pub fn plan(board: Board, selected_keys: Vec<str>) -> BoardPlan fails { BoardError } {
+    let selected: Vec<str> = []
+    let picked: Set<str> = Set.new()
+    for key in selected_keys {
+        if !picked.contains(key) {
+            picked.insert(key.clone())
+            selected.push(key.clone())
+        }
+    }
+
+    let rows = Board.all_rows(board)
+    let row_keys: Vec<str> = []
+    let listed: Set<str> = Set.new()
+    for i in 0..rows.len() {
+        let key = BoardRow.key(rows[i])
+        listed.insert(key.clone())
+        row_keys.push(key)
+    }
+
+    for key in selected {
+        if !listed.contains(key) {
+            fail BoardError { message: "selection refers to a row that is no longer listed: $key" }
+        }
+    }
+
+    let seen: Map<str, str> = Map.new()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let key = row_keys[i]
+        if !picked.contains(key) {
+            continue
+        }
+        let previous: Option<str> = seen.lookup(row.name)
+        if previous is .Some(prev_key) {
+            if prev_key != key {
+                fail BoardError { message: "skill '${row.name}' is checked from both $prev_key and $key; check one of them" }
+            }
+        }
+        seen.insert(row.name.clone(), key.clone())
+    }
+
+    let enable: Vec<skill_manager.config.SkillRef> = []
+    let disable: Vec<skill_manager.config.SkillRef> = []
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let key = row_keys[i]
+        let is_picked = picked.contains(key)
+        if row.declared && !is_picked {
+            disable.push(skill_manager.config.SkillRef { name: row.name.clone(), repo: row.repo.clone(), path: row.path.clone() })
+        } else if !row.declared && is_picked && row.available {
+            enable.push(skill_manager.config.SkillRef { name: row.name.clone(), repo: row.repo.clone(), path: row.path.clone() })
+        }
+    }
+    BoardPlan { enable, disable }
+}

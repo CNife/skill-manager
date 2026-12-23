@@ -1,0 +1,2043 @@
+namespace skill_manager.commands
+
+priv struct DeclsLoad {
+    ok: bool
+    decls: skill_manager.config.SkillDeclarations
+    message: str
+}
+
+priv struct GlobalLoad {
+    ok: bool
+    cfg: skill_manager.config.GlobalConfig
+    message: str
+}
+
+priv struct HintEntry {
+    name: str
+    repo: str
+    path: str
+}
+
+priv struct Hint {
+    active: bool
+    entries: Vec<HintEntry>
+}
+
+priv struct ResolvedSkill {
+    name: str
+    repo: str
+    path: str
+}
+
+priv struct SkillMeta {
+    present: bool
+    name: str
+    repo: str
+    path: str
+}
+
+priv struct RepoScan {
+    repo: str
+    skills: Vec<skill_manager.scanner.ScannedSkill>
+}
+
+priv struct ScopeRef {
+    name: str
+    repo: str
+    path: str
+}
+
+priv fn config_failure(message: str) -> skill_manager.results.AppError {
+    let help: Vec<str> = []
+    help.push("Run `skill-manager doctor` to diagnose configuration issues")
+    skill_manager.results.AppError {
+        code: "config_error",
+        message: message.clone(),
+        help: help,
+        exit_code: 1,
+    }
+}
+
+priv fn source_failure(message: str) -> skill_manager.results.AppError {
+    let help: Vec<str> = []
+    help.push("Run `skill-manager source update` to refresh cached sources")
+    help.push("Run `skill-manager doctor` to diagnose source cache issues")
+    skill_manager.results.AppError {
+        code: "source_error",
+        message: message.clone(),
+        help: help,
+        exit_code: 1,
+    }
+}
+
+priv fn not_found_failure(message: str) -> skill_manager.results.AppError {
+    let help: Vec<str> = []
+    help.push("Run `skill-manager --help` for usage and examples")
+    skill_manager.results.AppError {
+        code: "not_found",
+        message: message.clone(),
+        help: help,
+        exit_code: 1,
+    }
+}
+
+priv fn usage_failure(message: str) -> skill_manager.results.AppError {
+    let help: Vec<str> = []
+    help.push("Run `skill-manager enable --help` for usage examples")
+    help.push("Run `skill-manager` in a TTY to use the interactive Skill Board")
+    skill_manager.results.AppError {
+        code: "usage_error",
+        message: message.clone(),
+        help: help,
+        exit_code: 2,
+    }
+}
+
+priv fn stat_follow(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    st
+}
+
+priv fn is_dir_follow(path: str) -> bool needs { std.sys.Fs } {
+    if stat_follow(path) is .Some(st) {
+        return st.kind is std.sys.FileKind.Dir
+    }
+    false
+}
+
+priv fn is_file_follow(path: str) -> bool needs { std.sys.Fs } {
+    if stat_follow(path) is .Some(st) {
+        return st.kind is std.sys.FileKind.File
+    }
+    false
+}
+
+priv fn exists_follow(path: str) -> bool needs { std.sys.Fs } {
+    stat_follow(path).is_some()
+}
+
+priv fn is_global_scope(decl_path: str, global_decl_path: str) -> bool needs { std.sys.Fs } {
+    skill_manager.paths.resolve_best_effort(decl_path) == skill_manager.paths.resolve_best_effort(global_decl_path)
+}
+
+priv fn declaration_label(decl_path: str, global_decl_path: str) -> str needs { std.sys.Fs } {
+    if is_global_scope(decl_path, global_decl_path) {
+        return "global skills config"
+    }
+    "project config"
+}
+
+priv fn base_name(path: str) -> str {
+    let p = skill_manager.paths.trim_trailing_slashes(path)
+    let start: u64 = 0
+    for i in 0..p.len() {
+        if p.byte(i) == '/' {
+            start = i + 1
+        }
+    }
+    if start < p.len() {
+        return p[start..p.len()].clone()
+    }
+    p.clone()
+}
+
+priv fn repo_skill_dir(cache_root: str, repo: str, skill_path: str) -> str {
+    let base = std.path.join(cache_root, repo)
+    if skill_path == "." {
+        return base
+    }
+    std.path.join(base, skill_path)
+}
+
+priv fn skill_md_for_dir(skill_dir: str) -> str {
+    std.path.join(skill_dir, "SKILL.md")
+}
+
+priv fn try_load_decls_for_list_sync(path: str, label: str) -> DeclsLoad needs { std.sys.Fs } {
+    if !is_file_follow(path) {
+        return DeclsLoad {
+            ok: true,
+            decls: skill_manager.config.SkillDeclarations.empty(),
+            message: "",
+        }
+    }
+    let result: DeclsLoad = try {
+        let decls = skill_manager.config.load_skill_declarations(path, label)?
+        DeclsLoad { ok: true, decls: decls, message: "" }
+    } catch {
+        err => DeclsLoad {
+            ok: false,
+            decls: skill_manager.config.SkillDeclarations.empty(),
+            message: err.message.clone(),
+        }
+    }
+    result
+}
+
+priv fn load_declarations_for_list_sync(path: str, label: str) -> skill_manager.config.SkillDeclarations needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let loaded = try_load_decls_for_list_sync(path, label)
+    if !loaded.ok {
+        fail config_failure(loaded.message.clone())
+    }
+    loaded.decls.clone()
+}
+
+priv fn load_declarations_for_enable(path: str, label: str) -> skill_manager.config.SkillDeclarations needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    if !is_file_follow(path) {
+        return skill_manager.config.SkillDeclarations.empty()
+    }
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { path: p, .. } => fail config_failure("failed to read $label: $p")
+        std.Malformed { .. } => fail config_failure("invalid UTF-8 in $path")
+    }
+    if text.trim().is_empty() {
+        return skill_manager.config.SkillDeclarations.empty()
+    }
+    let parsed: skill_manager.config.SkillDeclarations = try {
+        skill_manager.config.parse_skill_declarations_text(text, path, label)?
+    } catch {
+        err => fail config_failure(err.message.clone())
+    }
+    parsed
+}
+
+priv fn load_global_config_mapped(path: str) -> skill_manager.config.GlobalConfig needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let cfg: skill_manager.config.GlobalConfig = try {
+        skill_manager.config.load_global_config(path)?
+    } catch {
+        err => fail config_failure(err.message.clone())
+    }
+    cfg
+}
+
+priv fn save_declarations_mapped(path: str, cfg: skill_manager.config.SkillDeclarations) needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    try {
+        skill_manager.config.save_skill_declarations(path, cfg)?
+    } catch {
+        err => fail config_failure(err.message.clone())
+    }
+}
+
+priv fn save_global_config_mapped(path: str, cfg: skill_manager.config.GlobalConfig) needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    try {
+        skill_manager.config.save_global_config(path, cfg)?
+    } catch {
+        err => fail config_failure(err.message.clone())
+    }
+}
+
+priv fn validate_repo_mapped(repo: str, context: str) fails { skill_manager.results.AppError } {
+    try {
+        skill_manager.config.validate_repo(repo, context)?
+    } catch {
+        err => fail config_failure(err.message.clone())
+    }
+}
+
+priv fn doctor_load_global_config(path: str) -> GlobalLoad needs { std.sys.Fs } {
+    let result: GlobalLoad = try {
+        let cfg = skill_manager.config.load_global_config(path)?
+        GlobalLoad { ok: true, cfg: cfg, message: "" }
+    } catch {
+        err => GlobalLoad {
+            ok: false,
+            cfg: skill_manager.config.GlobalConfig.empty(),
+            message: err.message.clone(),
+        }
+    }
+    result
+}
+
+priv fn hint_lookup(h: Hint, name: str) -> Option<(str, str)> {
+    for e in h.entries {
+        if e.name == name {
+            return .Some((e.repo.clone(), e.path.clone()))
+        }
+    }
+    .None
+}
+
+priv fn find_scope_ref(entries: Vec<ScopeRef>, name: str) -> Option<ScopeRef> {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return .Some(ScopeRef {
+                name: entries[i].name.clone(),
+                repo: entries[i].repo.clone(),
+                path: entries[i].path.clone(),
+            })
+        }
+    }
+    .None
+}
+
+priv fn hint_entries(decls: skill_manager.config.SkillDeclarations) -> Vec<HintEntry> {
+    let entries: Vec<HintEntry> = []
+    let names: Set<str> = Set.new()
+    for s in decls.skills {
+        if !names.contains(s.name.clone()) {
+            names.insert(s.name.clone())
+            entries.push(HintEntry {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            })
+        }
+    }
+    entries
+}
+
+priv fn load_global_hint(decl_path: str, global_decl_path: str) -> (Hint, Vec<skill_manager.results.WarningItem>) needs { std.sys.Fs } {
+    let warnings: Vec<skill_manager.results.WarningItem> = []
+    if is_global_scope(decl_path, global_decl_path) {
+        return (Hint { active: false, entries: [] }, warnings)
+    }
+    if !is_file_follow(global_decl_path) {
+        return (Hint { active: true, entries: [] }, warnings)
+    }
+    let loaded = try_load_decls_for_list_sync(global_decl_path, "global skills config")
+    if !loaded.ok {
+        warnings.push(skill_manager.results.WarningItem {
+            code: "global_config_error",
+            message: loaded.message.clone(),
+        })
+        return (Hint { active: true, entries: [] }, warnings)
+    }
+    (Hint { active: true, entries: hint_entries(loaded.decls) }, warnings)
+}
+
+priv fn load_project_hint(decl_path: str, global_decl_path: str, proj_decl_path: str) -> Hint needs { std.sys.Fs } {
+    if !is_global_scope(decl_path, global_decl_path) {
+        return Hint { active: false, entries: [] }
+    }
+    if skill_manager.paths.resolve_best_effort(proj_decl_path) == skill_manager.paths.resolve_best_effort(global_decl_path) {
+        return Hint { active: false, entries: [] }
+    }
+    if !is_file_follow(proj_decl_path) {
+        return Hint { active: true, entries: [] }
+    }
+    let loaded = try_load_decls_for_list_sync(proj_decl_path, "project config")
+    if !loaded.ok {
+        return Hint { active: true, entries: [] }
+    }
+    Hint { active: true, entries: hint_entries(loaded.decls) }
+}
+
+priv fn other_hint_lookup(global_hint: Hint, project_hint: Hint, global_scope: bool, name: str) -> Option<(str, str)> {
+    if global_scope {
+        return hint_lookup(project_hint, name)
+    }
+    hint_lookup(global_hint, name)
+}
+
+priv fn skill_meta_from(opt: Option<skill_manager.config.SkillRef>) -> SkillMeta {
+    if opt is .Some(s) {
+        return SkillMeta {
+            present: true,
+            name: s.name.clone(),
+            repo: s.repo.clone(),
+            path: s.path.clone(),
+        }
+    }
+    SkillMeta { present: false, name: "", repo: "", path: "" }
+}
+
+priv fn find_skill_by_name(decls: skill_manager.config.SkillDeclarations, name: str) -> Option<skill_manager.config.SkillRef> {
+    let found: Option<skill_manager.config.SkillRef> = .None
+    for s in decls.skills {
+        if s.name == name {
+            found = .Some(skill_manager.config.SkillRef {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            })
+        }
+    }
+    found
+}
+
+priv fn find_skill_by_repo_path(decls: skill_manager.config.SkillDeclarations, repo: str, path: str) -> Option<skill_manager.config.SkillRef> {
+    let found: Option<skill_manager.config.SkillRef> = .None
+    for s in decls.skills {
+        if s.repo == repo && s.path == path {
+            found = .Some(skill_manager.config.SkillRef {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            })
+        }
+    }
+    found
+}
+
+priv fn find_resolved_by_name(items: Vec<ResolvedSkill>, name: str) -> Option<ResolvedSkill> {
+    for item in items {
+        if item.name == name {
+            return .Some(ResolvedSkill {
+                name: item.name.clone(),
+                repo: item.repo.clone(),
+                path: item.path.clone(),
+            })
+        }
+    }
+    .None
+}
+
+priv fn first_scan_by_path(items: Vec<skill_manager.scanner.ScannedSkill>, path: str) -> Option<skill_manager.scanner.ScannedSkill> {
+    for s in items {
+        if s.path == path {
+            return .Some(skill_manager.scanner.ScannedSkill {
+                name: s.name.clone(),
+                path: s.path.clone(),
+                description: s.description.clone(),
+            })
+        }
+    }
+    .None
+}
+
+priv fn scans_by_name(items: Vec<skill_manager.scanner.ScannedSkill>, name: str) -> Vec<skill_manager.scanner.ScannedSkill> {
+    let out: Vec<skill_manager.scanner.ScannedSkill> = []
+    for s in items {
+        if s.name == name {
+            out.push(skill_manager.scanner.ScannedSkill {
+                name: s.name.clone(),
+                path: s.path.clone(),
+                description: s.description.clone(),
+            })
+        }
+    }
+    out
+}
+
+priv fn source_commit(cfg: skill_manager.config.GlobalConfig, repo: str) -> str {
+    if cfg.sources.get_view(repo.clone()) is .Some(src) {
+        return src.commit.clone()
+    }
+    ""
+}
+
+priv fn cross_scope_conflict(name: str, repo: str, path: str, other_repo: str, other_path: str, global_scope: bool) -> str {
+    if global_scope {
+        return "skill '${name}' is already enabled in the project (cwd) from ${other_repo}:${other_path}; enabling ${repo}:${path} would create a cross-scope name conflict; disable it first: skill-manager disable ${name}"
+    }
+    "skill '${name}' is already enabled globally from ${other_repo}:${other_path}; enabling ${repo}:${path} would create a cross-scope name conflict; disable it first: skill-manager --global disable ${name}"
+}
+
+priv fn board_key(repo: str, path: str) -> str {
+    "${repo}:${path}"
+}
+
+priv fn clean_link(cache_root: str, skills_dir: str, skill: skill_manager.config.SkillRef, cwd: str, home: str, mut progress: skill_manager.render.Progress) -> (bool, str) needs { std.sys.Fs, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let link = std.path.join(skills_dir, skill.name.clone())
+    let target = skill_manager.paths.resolve_best_effort(repo_skill_dir(cache_root, skill.repo.clone(), skill.path.clone()))
+    progress.start("removing link ${skill.name}...")
+    let removed: bool = false
+    let note: str = ""
+    let shown = skill_manager.paths.display_path(link.clone(), cwd, home)
+    if skill_manager.links.is_symlink(link.clone()) && skill_manager.links.link_points_to(link.clone(), target.clone()) {
+        try {
+            std.sys.Fs.remove(link.clone())?
+        } catch {
+            std.sys.IoError { .. } => {
+                progress.done()
+                fail config_failure("failed to remove link ${shown}")
+            }
+        }
+        removed = true
+        note = "removed ${shown}"
+    } else if skill_manager.links.is_symlink(link.clone()) {
+        note = "kept ${shown} (points elsewhere)"
+    } else if exists_follow(link.clone()) {
+        note = "kept ${shown} (not a symlink)"
+    }
+    progress.done()
+    (removed, note)
+}
+
+priv fn ensure_sources_and_links(skill_refs: Vec<skill_manager.config.SkillRef>, scope: str, global_cfg_path: str, cache_root: str, skills_dir: str, cloned_repos: Set<str>, mut progress: skill_manager.render.Progress) -> skill_manager.results.SyncResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    let ensured_sources: Vec<skill_manager.results.SourceEnsured> = []
+    let seen_repos: Set<str> = Set.new()
+    for i in 0..skill_refs.len() {
+        let skill = skill_refs[i].clone()
+        if seen_repos.contains(skill.repo.clone()) {
+            continue
+        }
+        seen_repos.insert(skill.repo.clone())
+        progress.start("preparing source ${skill.repo}...")
+        let head: str = try {
+            skill_manager.sources.clone_source(skill.repo.clone(), mut global_cfg, cache_root, .None)?
+        } catch {
+            err => {
+                progress.done()
+                fail source_failure(err.message.clone())
+            }
+        }
+        progress.done()
+        let action: str = if cloned_repos.contains(skill.repo.clone()) {
+            "cloned"
+        } else {
+            "up_to_date"
+        }
+        ensured_sources.push(skill_manager.results.SourceEnsured {
+            repo: skill.repo.clone(),
+            commit: head,
+            action: action,
+            old_commit: .None,
+        })
+    }
+    save_global_config_mapped(global_cfg_path, global_cfg)?
+    let sync = skill_manager.results.SyncResult {
+        scope: scope.clone(),
+        sources: ensured_sources,
+        links: [],
+    }
+    for i in 0..skill_refs.len() {
+        let skill = skill_refs[i].clone()
+        progress.start("linking ${skill.name}...")
+        let link_result: skill_manager.links.LinkResult = try {
+            skill_manager.links.ensure_link(skill.clone(), cache_root, skills_dir)?
+        } catch {
+            err => {
+                progress.done()
+                fail config_failure(err.message.clone())
+            }
+        }
+        progress.done()
+        sync.links.push(skill_manager.results.LinkDone {
+            name: skill.name.clone(),
+            action: link_result.action.clone(),
+            target: .Some(link_result.target.clone()),
+        })
+    }
+    sync
+}
+
+pub fn run_sync(decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, cwd: str, home: str, mut progress: skill_manager.render.Progress) -> skill_manager.results.SyncResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let label: str = if scope == "global" {
+        "global skills config"
+    } else {
+        "project config"
+    }
+    let proj = load_declarations_for_list_sync(decl_path, label)?
+    let repos = skill_manager.config.derived_sources(proj)
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    let declared_names: Set<str> = Set.new()
+    for skill in proj.skills {
+        declared_names.insert(skill.name.clone())
+    }
+    let stale_links = skill_manager.links.find_stale_managed_links(declared_names, cache_root, skills_dir)
+    let labels: Vec<str> = []
+    for repo in repos {
+        labels.push(repo.clone())
+    }
+    for skill in proj.skills {
+        labels.push(skill.name.clone())
+    }
+    for stale in stale_links {
+        labels.push(base_name(stale))
+    }
+    let actions: Vec<str> = [
+        "updated",
+        "up-to-date",
+        "cloned",
+        "linked",
+        "already linked",
+        "updated",
+        "removed",
+        "skipped",
+    ]
+    progress.begin(labels, actions)
+    let result = skill_manager.results.SyncResult {
+        scope: scope.clone(),
+        sources: [],
+        links: [],
+    }
+    for repo in repos {
+        let cache_repo = std.path.join(cache_root, repo.clone())
+        let ensured: skill_manager.results.SourceEnsured = if is_dir_follow(cache_repo) {
+            progress.start("pulling ${repo}...")
+            let pulled: (str, str) = try {
+                skill_manager.sources.pull_source(repo.clone(), mut global_cfg, cache_root)?
+            } catch {
+                err => {
+                    progress.done()
+                    fail source_failure(err.message.clone())
+                }
+            }
+            if pulled.0 != pulled.1 {
+                skill_manager.results.SourceEnsured {
+                    repo: repo.clone(),
+                    commit: pulled.1.clone(),
+                    action: "updated",
+                    old_commit: .Some(pulled.0.clone()),
+                }
+            } else {
+                skill_manager.results.SourceEnsured {
+                    repo: repo.clone(),
+                    commit: pulled.1.clone(),
+                    action: "up_to_date",
+                    old_commit: .None,
+                }
+            }
+        } else {
+            progress.start("cloning ${repo}...")
+            let head: str = try {
+                skill_manager.sources.clone_source(repo.clone(), mut global_cfg, cache_root, .None)?
+            } catch {
+                err => {
+                    progress.done()
+                    fail source_failure(err.message.clone())
+                }
+            }
+            skill_manager.results.SourceEnsured {
+                repo: repo.clone(),
+                commit: head,
+                action: "cloned",
+                old_commit: .None,
+            }
+        }
+        result.sources.push(ensured.clone())
+        progress.emit(skill_manager.render.source_outcome(ensured))
+    }
+    try {
+        skill_manager.config.save_global_config(global_cfg_path, global_cfg)?
+    } catch {
+        err => {
+            progress.done()
+            fail config_failure(err.message.clone())
+        }
+    }
+    for skill in proj.skills {
+        let link_result: skill_manager.links.LinkResult = try {
+            skill_manager.links.ensure_link(skill.clone(), cache_root, skills_dir)?
+        } catch {
+            err => {
+                progress.done()
+                fail config_failure(err.message.clone())
+            }
+        }
+        let link_done = skill_manager.results.LinkDone {
+            name: skill.name.clone(),
+            action: link_result.action.clone(),
+            target: .Some(link_result.target.clone()),
+        }
+        result.links.push(link_done.clone())
+        progress.emit(skill_manager.render.link_outcome(link_done, cwd, home))
+    }
+    let pruned = skill_manager.links.prune_managed_links(declared_names, cache_root, skills_dir)
+    for link_result in pruned {
+        let link_done = skill_manager.results.LinkDone {
+            name: link_result.name.clone(),
+            action: link_result.action.clone(),
+            target: .Some(link_result.target.clone()),
+        }
+        result.links.push(link_done.clone())
+        progress.emit(skill_manager.render.link_outcome(link_done, cwd, home))
+    }
+    result
+}
+
+pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, global_decl_path: str) -> skill_manager.results.ListResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let label = declaration_label(decl_path, global_decl_path)
+    let proj = load_declarations_for_list_sync(decl_path, label)?
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    let source_rows: Vec<skill_manager.results.SourceRow> = []
+    let repos = skill_manager.config.derived_sources(proj)
+    repos.sort()
+    for repo in repos {
+        let cached = is_dir_follow(std.path.join(cache_root, repo.clone()))
+        let head: str = "-"
+        if global_cfg.sources.get_view(repo.clone()) is .Some(src) {
+            head = skill_manager.results.short_sha(src.commit.clone())
+        }
+        source_rows.push(skill_manager.results.SourceRow {
+            repo: repo.clone(),
+            head8: head,
+            status: if cached { "cached" } else { "missing" },
+        })
+    }
+    let (global_hint, warnings) = load_global_hint(decl_path, global_decl_path)
+    let skills: Vec<skill_manager.results.SkillStatus> = []
+    for skill in proj.skills {
+        let hit_opt = hint_lookup(global_hint, skill.name)
+        let enabled_globally: Option<bool> = if global_hint.active {
+            .Some(hit_opt.is_some())
+        } else {
+            .None
+        }
+        let conflict: bool = false
+        let hit_desc: str = ""
+        if hit_opt is .Some(h) {
+            if h.0 != skill.repo || h.1 != skill.path {
+                conflict = true
+                hit_desc = "${h.0}:${h.1}"
+            }
+        }
+        let (link_word, target) = skill_manager.links.link_status(skill.clone(), cache_root, skills_dir)
+        skills.push(skill_manager.results.SkillStatus {
+            name: skill.name.clone(),
+            repo: skill.repo.clone(),
+            path: skill.path.clone(),
+            link: link_word,
+            target: target,
+            enabled_globally: enabled_globally,
+            global_conflict: conflict,
+        })
+        if conflict {
+            warnings.push(skill_manager.results.WarningItem {
+                code: "global_conflict",
+                message: "skill '${skill.name}' is enabled in the global scope from a different source (${hit_desc}); disable one side to resolve the conflict",
+            })
+        }
+    }
+    skill_manager.results.ListResult {
+        scope: scope.clone(),
+        decl_file: decl_path.clone(),
+        skills: skills,
+        source_rows: source_rows,
+        warnings: warnings,
+    }
+}
+
+pub fn run_home(bin_display: str, decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, global_decl_path: str) -> skill_manager.results.HomeResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let list = run_list(decl_path, skills_dir, global_cfg_path, cache_root, scope, global_decl_path)?
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    let registered: u64 = global_cfg.sources.len()
+    let cached: u64 = skill_manager.sources.list_cached_repos(cache_root).len()
+    skill_manager.results.HomeResult {
+        bin: bin_display.clone(),
+        description: "Project-scoped declarative skill manager for coding agents",
+        list: list,
+        registered_sources: registered,
+        cached_sources: cached,
+    }
+}
+
+priv fn enable_apply_batch(decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, global_decl_path: str, proj_decl_path: str, resolved: Vec<ResolvedSkill>, cloned_repos: Set<str>, mut progress: skill_manager.render.Progress) -> skill_manager.results.EnableResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let label = declaration_label(decl_path, global_decl_path)
+    let proj = load_declarations_for_enable(decl_path, label)?
+    let global_scope = is_global_scope(decl_path, global_decl_path)
+    let (global_hint, warnings) = load_global_hint(decl_path, global_decl_path)
+    let project_hint = load_project_hint(decl_path, global_decl_path, proj_decl_path)
+
+    let failures: Vec<str> = []
+    let accepted: Vec<ResolvedSkill> = []
+    let batch_added: Vec<ResolvedSkill> = []
+    for i in 0..resolved.len() {
+        let item = resolved[i].clone()
+        let ex = skill_meta_from(find_skill_by_name(proj, item.name.clone()))
+        if ex.present {
+            if ex.repo == item.repo && ex.path == item.path {
+                accepted.push(ResolvedSkill {
+                    name: item.name.clone(),
+                    repo: item.repo.clone(),
+                    path: item.path.clone(),
+                })
+                continue
+            }
+            failures.push("skill '${item.name}' is already enabled from ${ex.repo}:${ex.path}; disable it first: skill-manager disable ${item.name}")
+            continue
+        }
+        let first_opt = find_resolved_by_name(batch_added, item.name.clone())
+        let first_present: bool = first_opt.is_some()
+        let first_repo: str = ""
+        let first_path: str = ""
+        if first_opt is .Some(first) {
+            first_repo = first.repo.clone()
+            first_path = first.path.clone()
+        }
+        if first_present {
+            if first_repo == item.repo && first_path == item.path {
+                continue
+            }
+            failures.push("skill '${item.name}' is requested from both ${first_repo}:${first_path} and ${item.repo}:${item.path} in this batch; enable one form only")
+            continue
+        }
+        let g_opt = other_hint_lookup(global_hint, project_hint, global_scope, item.name.clone())
+        if g_opt is .Some(g) {
+            if g.0 != item.repo || g.1 != item.path {
+                failures.push(cross_scope_conflict(item.name.clone(), item.repo.clone(), item.path.clone(), g.0.clone(), g.1.clone(), global_scope))
+                continue
+            }
+        }
+        batch_added.push(ResolvedSkill {
+            name: item.name.clone(),
+            repo: item.repo.clone(),
+            path: item.path.clone(),
+        })
+        accepted.push(ResolvedSkill {
+            name: item.name.clone(),
+            repo: item.repo.clone(),
+            path: item.path.clone(),
+        })
+    }
+    if !failures.is_empty() {
+        fail not_found_failure(std.text.join(failures, "; "))
+    }
+
+    let outcomes: Vec<skill_manager.results.EnableOutcome> = []
+    let added_refs: Vec<skill_manager.config.SkillRef> = []
+    for i in 0..accepted.len() {
+        let item = accepted[i].clone()
+        let g_opt = other_hint_lookup(global_hint, project_hint, global_scope, item.name.clone())
+        let hint_bool: bool = if global_hint.active {
+            hint_lookup(global_hint, item.name.clone()).is_some()
+        } else {
+            false
+        }
+        let enabled_globally: Option<bool> = if global_hint.active {
+            .Some(hint_bool)
+        } else {
+            .None
+        }
+        let ex = skill_meta_from(find_skill_by_name(proj, item.name.clone()))
+        if ex.present {
+            let conflict: bool = false
+            if hint_bool {
+                if g_opt is .Some(g) {
+                    if g.0 != ex.repo || g.1 != ex.path {
+                        conflict = true
+                    }
+                }
+            }
+            outcomes.push(skill_manager.results.EnableOutcome {
+                action: "already_enabled",
+                name: ex.name.clone(),
+                repo: ex.repo.clone(),
+                path: ex.path.clone(),
+                enabled_globally: enabled_globally,
+                global_conflict: conflict,
+            })
+            continue
+        }
+        proj.skills.push(skill_manager.config.SkillRef {
+            name: item.name.clone(),
+            repo: item.repo.clone(),
+            path: item.path.clone(),
+        })
+        added_refs.push(skill_manager.config.SkillRef {
+            name: item.name.clone(),
+            repo: item.repo.clone(),
+            path: item.path.clone(),
+        })
+        outcomes.push(skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: item.name.clone(),
+            repo: item.repo.clone(),
+            path: item.path.clone(),
+            enabled_globally: enabled_globally,
+            global_conflict: false,
+        })
+    }
+
+    let sync_opt: Option<skill_manager.results.SyncResult> = .None
+    if !added_refs.is_empty() {
+        save_declarations_mapped(decl_path, proj)?
+        let sync = ensure_sources_and_links(added_refs, scope, global_cfg_path, cache_root, skills_dir, cloned_repos, mut progress)?
+        sync_opt = .Some(sync)
+    }
+    skill_manager.results.EnableResult {
+        scope: scope.clone(),
+        outcomes: outcomes,
+        sync: sync_opt,
+        warnings: warnings,
+    }
+}
+
+pub fn run_enable(decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, global_decl_path: str, proj_decl_path: str, repo: Option<str>, names: Vec<str>, include_all: bool, mut progress: skill_manager.render.Progress) -> skill_manager.results.EnableResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let has_repo: bool = repo.is_some()
+    let repo_name: str = ""
+    if repo is .Some(r) {
+        repo_name = r.clone()
+    }
+    if has_repo {
+        if names.is_empty() {
+            fail usage_failure("enable requires REPO and at least one NAME, or neither for interactive mode")
+        }
+        validate_repo_mapped(repo_name.clone(), "enable")?
+    } else {
+        if names.is_empty() {
+            fail not_found_failure("interactive enable requires a TTY; pass REPO and NAME(s), or run in a terminal.")
+        }
+        for i in 0..names.len() {
+            if names[i].contains("/") {
+                fail usage_failure("enable in name-resolution mode takes skill names only (no '/' arguments); use 'enable <repo> <name>' to target a specific source")
+            }
+        }
+    }
+
+    let label = declaration_label(decl_path, global_decl_path)
+    let proj = load_declarations_for_enable(decl_path, label)?
+    let unique_names: Vec<str> = []
+    let seen_names: Set<str> = Set.new()
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        if !seen_names.contains(name.clone()) {
+            seen_names.insert(name.clone())
+            unique_names.push(name.clone())
+        }
+    }
+
+    let resolved: Vec<ResolvedSkill> = []
+    let failures: Vec<str> = []
+    let has_not_found: bool = false
+    let cloned_repos: Set<str> = Set.new()
+
+    if !has_repo {
+        let scans: Vec<RepoScan> = []
+        for cached_repo in skill_manager.sources.list_cached_repos(cache_root) {
+            let found = skill_manager.scanner.scan_skills(std.path.join(cache_root, cached_repo.clone()), include_all)
+            scans.push(RepoScan { repo: cached_repo.clone(), skills: found })
+        }
+        for ni in 0..unique_names.len() {
+            let name = unique_names[ni].clone()
+            let ex = skill_meta_from(find_skill_by_name(proj, name.clone()))
+            let matches: Vec<(str, str)> = []
+            for si in 0..scans.len() {
+                let scan_repo = scans[si].repo.clone()
+                let scan_skills = scans[si].skills.clone()
+                for ks in scan_skills {
+                    if ks.name == name {
+                        matches.push((scan_repo.clone(), ks.path.clone()))
+                    }
+                }
+            }
+            let satisfied: bool = false
+            if ex.present {
+                if matches.is_empty() {
+                    satisfied = true
+                    resolved.push(ResolvedSkill {
+                        name: name.clone(),
+                        repo: ex.repo.clone(),
+                        path: ex.path.clone(),
+                    })
+                } else {
+                    for mi in 0..matches.len() {
+                        if matches[mi].0 == ex.repo && matches[mi].1 == ex.path {
+                            satisfied = true
+                            resolved.push(ResolvedSkill {
+                                name: name.clone(),
+                                repo: ex.repo.clone(),
+                                path: ex.path.clone(),
+                            })
+                            break
+                        }
+                    }
+                }
+            }
+            if satisfied {
+                continue
+            }
+            if matches.is_empty() {
+                has_not_found = true
+                failures.push("skill '${name}' not found in any cached source; run 'skill-manager source available-skills' to list available skills")
+            } else if matches.len() > 1 {
+                let candidates: Vec<str> = []
+                for mi in 0..matches.len() {
+                    candidates.push("${matches[mi].0}:${matches[mi].1}")
+                }
+                let joined = std.text.join(candidates, ", ")
+                failures.push("skill '${name}' is ambiguous across sources; matching: ${joined}; use 'enable <repo> <name>' or 'enable <repo> <path>' to disambiguate")
+            } else {
+                if ex.present {
+                    failures.push("skill '${name}' is already enabled from ${ex.repo}:${ex.path}; disable it first: skill-manager disable ${name}")
+                } else {
+                    resolved.push(ResolvedSkill {
+                        name: name.clone(),
+                        repo: matches[0].0.clone(),
+                        path: matches[0].1.clone(),
+                    })
+                }
+            }
+        }
+    } else {
+        let repo_dir = std.path.join(cache_root, repo_name.clone())
+        if !is_dir_follow(repo_dir.clone()) {
+            let global_cfg = load_global_config_mapped(global_cfg_path)?
+            progress.start("cloning ${repo_name}...")
+            let _ = try {
+                skill_manager.sources.clone_source(repo_name.clone(), mut global_cfg, cache_root, .None)?
+            } catch {
+                err => {
+                    progress.done()
+                    fail source_failure(err.message.clone())
+                }
+            }
+            progress.done()
+            save_global_config_mapped(global_cfg_path, global_cfg)?
+            cloned_repos.insert(repo_name.clone())
+        }
+        let available = skill_manager.scanner.scan_skills(std.path.join(cache_root, repo_name.clone()), include_all)
+        for ni in 0..unique_names.len() {
+            let arg = unique_names[ni].clone()
+            if arg.contains("/") {
+                let hit = skill_meta_from(find_skill_by_repo_path(proj, repo_name.clone(), arg.clone()))
+                if hit.present {
+                    resolved.push(ResolvedSkill {
+                        name: hit.name.clone(),
+                        repo: repo_name.clone(),
+                        path: arg.clone(),
+                    })
+                    continue
+                }
+                let ps_opt = first_scan_by_path(available, arg.clone())
+                let ps_present: bool = ps_opt.is_some()
+                let ps_name: str = ""
+                if ps_opt is .Some(ps) {
+                    ps_name = ps.name.clone()
+                }
+                if !ps_present {
+                    has_not_found = true
+                    failures.push("skill path '${arg}' not found in cached repo '${repo_name}'; run 'skill-manager source available-skills ${repo_name}' to list available skills")
+                    continue
+                }
+                let ex = skill_meta_from(find_skill_by_name(proj, ps_name.clone()))
+                if ex.present {
+                    failures.push("skill '${ps_name}' is already enabled from ${ex.repo}:${ex.path}; disable it first: skill-manager disable ${ps_name}")
+                    continue
+                }
+                resolved.push(ResolvedSkill {
+                    name: ps_name.clone(),
+                    repo: repo_name.clone(),
+                    path: arg.clone(),
+                })
+            } else {
+                let matches = scans_by_name(available, arg.clone())
+                let initial_count = matches.len()
+                if initial_count == 0 {
+                    let ps_opt = first_scan_by_path(available, arg.clone())
+                    let ps_present: bool = ps_opt.is_some()
+                    let ps_name: str = ""
+                    let ps_path: str = ""
+                    if ps_opt is .Some(ps) {
+                        ps_name = ps.name.clone()
+                        ps_path = ps.path.clone()
+                    }
+                    if ps_present {
+                        matches.push(skill_manager.scanner.ScannedSkill {
+                            name: ps_name.clone(),
+                            path: ps_path.clone(),
+                            description: "",
+                        })
+                    }
+                }
+                if matches.len() == 0 {
+                    let ex = skill_meta_from(find_skill_by_name(proj, arg.clone()))
+                    if ex.present && ex.repo == repo_name {
+                        resolved.push(ResolvedSkill {
+                            name: arg.clone(),
+                            repo: repo_name.clone(),
+                            path: ex.path.clone(),
+                        })
+                        continue
+                    }
+                    has_not_found = true
+                    failures.push("skill '${arg}' not found in cached repo '${repo_name}'; run 'skill-manager source available-skills ${repo_name}' to list available skills")
+                    continue
+                }
+                if matches.len() > 1 {
+                    let paths: Vec<str> = []
+                    for mi in 0..matches.len() {
+                        paths.push(matches[mi].path.clone())
+                    }
+                    let joined = std.text.join(paths, ", ")
+                    failures.push("skill '${arg}' is ambiguous in '${repo_name}'; matching paths: ${joined}; use the path form: enable <repo> <path>")
+                    continue
+                }
+                let s_name = matches[0].name.clone()
+                let s_path = matches[0].path.clone()
+                let ex = skill_meta_from(find_skill_by_name(proj, s_name.clone()))
+                if ex.present {
+                    if ex.repo == repo_name && ex.path == s_path {
+                        resolved.push(ResolvedSkill {
+                            name: s_name.clone(),
+                            repo: repo_name.clone(),
+                            path: s_path.clone(),
+                        })
+                    } else {
+                        failures.push("skill '${s_name}' is already enabled from ${ex.repo}:${ex.path}; disable it first: skill-manager disable ${s_name}")
+                    }
+                    continue
+                }
+                resolved.push(ResolvedSkill {
+                    name: s_name.clone(),
+                    repo: repo_name.clone(),
+                    path: s_path.clone(),
+                })
+            }
+        }
+    }
+
+    if !failures.is_empty() {
+        let msg = std.text.join(failures, "; ")
+        let final_msg: str = if has_not_found && !include_all {
+            "${msg} (hint: use --all to include hidden or internal skills)"
+        } else {
+            msg.clone()
+        }
+        fail not_found_failure(final_msg)
+    }
+    enable_apply_batch(decl_path, skills_dir, global_cfg_path, cache_root, scope, global_decl_path, proj_decl_path, resolved, cloned_repos, mut progress)?
+}
+
+pub fn run_disable(decl_path: str, skills_dir: str, cache_root: str, scope: str, cwd: str, home: str, names: Vec<str>, mut progress: skill_manager.render.Progress) -> skill_manager.results.DisableResult needs { std.sys.Fs, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let label: str = if scope == "global" {
+        "global skills config"
+    } else {
+        "project config"
+    }
+    let proj = load_declarations_for_list_sync(decl_path, label)?
+    if names.is_empty() {
+        if proj.skills.is_empty() {
+            return skill_manager.results.DisableResult { scope: scope.clone(), outcomes: [] }
+        }
+        fail not_found_failure("interactive disable requires a TTY; pass NAME(s), or run in a terminal.")
+    }
+    let ordered: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        if !seen.contains(name.clone()) {
+            seen.insert(name.clone())
+            ordered.push(name.clone())
+        }
+    }
+    let outcomes: Vec<skill_manager.results.DisableOutcome> = []
+    let disabled_names: Set<str> = Set.new()
+    for i in 0..ordered.len() {
+        let name = ordered[i].clone()
+        let ex = skill_meta_from(find_skill_by_name(proj, name.clone()))
+        if !ex.present {
+            outcomes.push(skill_manager.results.DisableOutcome {
+                action: "not_enabled",
+                name: name.clone(),
+                repo: .None,
+                path: .None,
+                link_removed: .None,
+                link_note: "",
+            })
+            continue
+        }
+        let skill = skill_manager.config.SkillRef {
+            name: ex.name.clone(),
+            repo: ex.repo.clone(),
+            path: ex.path.clone(),
+        }
+        let cleaned = clean_link(cache_root, skills_dir, skill, cwd, home, mut progress)?
+        let removed = cleaned.0
+        let note = cleaned.1.clone()
+        outcomes.push(skill_manager.results.DisableOutcome {
+            action: "disabled",
+            name: ex.name.clone(),
+            repo: .Some(ex.repo.clone()),
+            path: .Some(ex.path.clone()),
+            link_removed: .Some(removed),
+            link_note: note,
+        })
+        disabled_names.insert(name.clone())
+    }
+    if !disabled_names.is_empty() {
+        let kept: Vec<skill_manager.config.SkillRef> = []
+        for s in proj.skills {
+            if !disabled_names.contains(s.name.clone()) {
+                kept.push(skill_manager.config.SkillRef {
+                    name: s.name.clone(),
+                    repo: s.repo.clone(),
+                    path: s.path.clone(),
+                })
+            }
+        }
+        save_declarations_mapped(decl_path, skill_manager.config.SkillDeclarations { skills: kept })?
+    }
+    skill_manager.results.DisableResult {
+        scope: scope.clone(),
+        outcomes: outcomes,
+    }
+}
+
+priv fn check_declared_sources(scope_label: str, decls: skill_manager.config.SkillDeclarations, registered: Set<str>, mut problems: Vec<skill_manager.results.DoctorProblem>) {
+    let sync_cmd: str = if scope_label == "global" {
+        "skill-manager --global sync"
+    } else {
+        "skill-manager sync"
+    }
+    for s in decls.skills {
+        if !registered.contains(s.repo.clone()) {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "declared_source_not_registered",
+                scope: scope_label.clone(),
+                message: "skill '${s.name}' references source '${s.repo}' not registered in global config",
+                fix: sync_cmd.clone(),
+                name: .Some(s.name.clone()),
+                repo: .Some(s.repo.clone()),
+            })
+        }
+    }
+}
+
+priv fn doctor_scope_checks(scope_label: str, decls: skill_manager.config.SkillDeclarations, skills_dir: str, cache_root: str, mut problems: Vec<skill_manager.results.DoctorProblem>) needs { std.sys.Fs } {
+    let sync_cmd: str = if scope_label == "global" {
+        "skill-manager --global sync"
+    } else {
+        "skill-manager sync"
+    }
+    let declared_names: Set<str> = Set.new()
+    for skill in decls.skills {
+        declared_names.insert(skill.name.clone())
+        let status = skill_manager.links.link_status(skill.clone(), cache_root, skills_dir)
+        let link_state = status.0.clone()
+        if link_state == "unlinked" {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "unlinked",
+                scope: scope_label.clone(),
+                message: "skill '${skill.name}' is declared but not linked",
+                fix: sync_cmd.clone(),
+                name: .Some(skill.name.clone()),
+                repo: .Some(skill.repo.clone()),
+                path: .Some(skill.path.clone()),
+            })
+        } else if link_state == "broken" {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "broken_link",
+                scope: scope_label.clone(),
+                message: "link for skill '${skill.name}' is broken (target missing)",
+                fix: sync_cmd.clone(),
+                name: .Some(skill.name.clone()),
+                repo: .Some(skill.repo.clone()),
+                path: .Some(skill.path.clone()),
+            })
+        } else if link_state == "external" {
+            let link = std.path.join(skills_dir, skill.name.clone())
+            let managed = skill_manager.links.is_managed_link(link, cache_root)
+            let fix_text: str = if managed {
+                sync_cmd.clone()
+            } else {
+                "Remove the link manually, then ${sync_cmd}"
+            }
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "external_link",
+                scope: scope_label.clone(),
+                message: "link for skill '${skill.name}' points to a different target than declared",
+                fix: fix_text,
+                name: .Some(skill.name.clone()),
+                repo: .Some(skill.repo.clone()),
+                path: .Some(skill.path.clone()),
+            })
+        }
+        let repo_dir = std.path.join(cache_root, skill.repo.clone())
+        if is_dir_follow(repo_dir) {
+            let target = repo_skill_dir(cache_root, skill.repo.clone(), skill.path.clone())
+            let skill_md = skill_md_for_dir(target.clone())
+            if !is_dir_follow(target.clone()) || !is_file_follow(skill_md.clone()) {
+                problems.push(skill_manager.results.DoctorProblem {
+                    code: "declared_path_invalid",
+                    scope: scope_label.clone(),
+                    message: "skill '${skill.name}' path '${skill.path}' not found or missing SKILL.md in ${skill.repo}",
+                    fix: "Fix the path, or skill-manager source update",
+                    name: .Some(skill.name.clone()),
+                    repo: .Some(skill.repo.clone()),
+                    path: .Some(skill.path.clone()),
+                })
+            }
+        }
+    }
+    if is_dir_follow(skills_dir) {
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list(skills_dir)?
+        } catch {
+            std.sys.IoError { .. } => []
+        }
+        entries.sort_by { a, b => a.name.cmp(b.name) }
+        for entry in entries {
+            let full = std.path.join(skills_dir, entry.name.clone())
+            if skill_manager.links.is_symlink(full.clone()) && !declared_names.contains(entry.name.clone()) {
+                let managed = skill_manager.links.is_managed_link(full, cache_root)
+                let fix_text: str = if managed {
+                    sync_cmd.clone()
+                } else {
+                    "Remove the link manually, or add a declaration with enable"
+                }
+                problems.push(skill_manager.results.DoctorProblem {
+                    code: "orphan_link",
+                    scope: scope_label.clone(),
+                    message: "link '${entry.name}' exists in ${scope_label} skills dir but no declaration references it",
+                    fix: fix_text,
+                    name: .Some(entry.name.clone()),
+                })
+            }
+        }
+    }
+}
+
+pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: str, global_skills_dir: str, global_cfg_path: str, cache_root: str) -> skill_manager.results.DoctorResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let problems: Vec<skill_manager.results.DoctorProblem> = []
+    let same_scope = skill_manager.paths.resolve_best_effort(proj_decl_path) == skill_manager.paths.resolve_best_effort(global_decl_path)
+
+    let pl = try_load_decls_for_list_sync(proj_decl_path, "project config")
+    let proj_present = pl.ok
+    let proj_msg = pl.message.clone()
+    let proj_decl = pl.decls.clone()
+    if !proj_present {
+        problems.push(skill_manager.results.DoctorProblem {
+            code: "declaration_parse_error",
+            scope: "project",
+            message: proj_msg,
+            fix: "Fix the declaration file",
+        })
+    }
+
+    let global_present: bool = false
+    let global_decl = skill_manager.config.SkillDeclarations.empty()
+    if !same_scope {
+        let gl = try_load_decls_for_list_sync(global_decl_path, "global skills config")
+        let gl_ok = gl.ok
+        let gl_msg = gl.message.clone()
+        let gl_decl = gl.decls.clone()
+        global_present = gl_ok
+        global_decl = gl_decl
+        if !gl_ok {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "declaration_parse_error",
+                scope: "global",
+                message: gl_msg,
+                fix: "Fix the declaration file",
+            })
+        }
+    }
+
+    let cfg_loaded = doctor_load_global_config(global_cfg_path)
+    let cfg_ok = cfg_loaded.ok
+    let cfg_msg = cfg_loaded.message.clone()
+    let global_cfg = cfg_loaded.cfg.clone()
+    if !cfg_ok {
+        problems.push(skill_manager.results.DoctorProblem {
+            code: "global_config_parse_error",
+            scope: "config",
+            message: cfg_msg,
+            fix: "Fix the global config, or delete it and run sync to rebuild",
+        })
+    }
+
+    let xdg_vars: Vec<str> = ["XDG_CONFIG_HOME", "XDG_CACHE_HOME"]
+    let xdg_scopes: Vec<str> = ["config", "cache"]
+    for i in 0..2 {
+        let var = xdg_vars[i].clone()
+        let value_opt = std.sys.Env.var(var.clone())
+        let has_value: bool = value_opt.is_some()
+        let value: str = ""
+        if value_opt is .Some(v) {
+            value = v.clone()
+        }
+        if has_value && !value.is_empty() && !skill_manager.paths.is_absolute(value.clone()) {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "xdg_path_issue",
+                scope: xdg_scopes[i].clone(),
+                message: "${var} is set to a relative path '${value}' (must be absolute per XDG spec)",
+                fix: "Check environment variables",
+            })
+        }
+    }
+
+    let writable_dir: str = cache_root.clone()
+    if !exists_follow(cache_root) {
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(cache_root)?)
+        } catch {
+            NotFound => .None
+        }
+        if parent_opt is .Some(parent) {
+            writable_dir = parent.clone()
+        }
+    }
+    let wst = stat_follow(writable_dir.clone())
+    if wst is .Some(st) {
+        if (st.mode & 146u16) == 0u16 {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "cache_dir_not_writable",
+                scope: "cache",
+                message: "source cache directory is not writable: ${writable_dir}",
+                fix: "Fix directory permissions",
+            })
+        }
+    }
+
+    let declared_repos: Set<str> = Set.new()
+    for s in proj_decl.skills {
+        declared_repos.insert(s.repo.clone())
+    }
+    for s in global_decl.skills {
+        declared_repos.insert(s.repo.clone())
+    }
+    let cached_vec = skill_manager.sources.list_cached_repos(cache_root)
+    cached_vec.sort()
+    let cached_set: Set<str> = Set.new()
+    for r in cached_vec {
+        cached_set.insert(r.clone())
+    }
+    let registered_vec: Vec<str> = []
+    for k in global_cfg.sources.keys_view() {
+        registered_vec.push(k.clone())
+    }
+    registered_vec.sort()
+    let registered_set: Set<str> = Set.new()
+    for r in registered_vec {
+        registered_set.insert(r.clone())
+    }
+
+    if proj_present {
+        check_declared_sources("project", proj_decl, registered_set, mut problems)
+    }
+    if global_present {
+        check_declared_sources("global", global_decl, registered_set, mut problems)
+    }
+
+    for r in registered_vec {
+        if !cached_set.contains(r.clone()) {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "registered_source_cache_missing",
+                scope: "cache",
+                message: "source '${r}' is registered but not cached",
+                fix: "skill-manager source remove ${r} then source add",
+                repo: .Some(r.clone()),
+            })
+        }
+    }
+    for r in registered_vec {
+        if cached_set.contains(r.clone()) && !declared_repos.contains(r.clone()) {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "orphan_source_registered",
+                scope: "config",
+                message: "source '${r}' is registered and cached but no declaration references it",
+                fix: "skill-manager source remove ${r}",
+                repo: .Some(r.clone()),
+            })
+        }
+    }
+    for r in cached_vec {
+        if !registered_set.contains(r.clone()) {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "orphan_source_cache",
+                scope: "cache",
+                message: "source '${r}' is cached but not registered in global config",
+                fix: "Remove the cache directory manually, or skill-manager source add ${r}",
+                repo: .Some(r.clone()),
+            })
+        }
+    }
+    for r in registered_vec {
+        if cached_set.contains(r.clone()) {
+            let recorded = source_commit(global_cfg, r.clone())
+            let actual = skill_manager.sources.current_head(cache_root, r.clone())
+            if actual is .Some(actual_sha) {
+                if actual_sha != recorded {
+                    problems.push(skill_manager.results.DoctorProblem {
+                        code: "head_drift",
+                        scope: "cache",
+                        message: "source '${r}' HEAD drift: global config records ${skill_manager.results.short_sha(recorded.clone())}, cache has ${skill_manager.results.short_sha(actual_sha.clone())}",
+                        fix: "skill-manager source update ${r}",
+                        repo: .Some(r.clone()),
+                    })
+                }
+            }
+        }
+    }
+
+    if proj_present {
+        doctor_scope_checks("project", proj_decl, proj_skills_dir, cache_root, mut problems)
+    }
+    if global_present && !same_scope {
+        doctor_scope_checks("global", global_decl, global_skills_dir, cache_root, mut problems)
+    }
+
+    if proj_present && global_present {
+        let proj_entries: Vec<ScopeRef> = []
+        for s in proj_decl.skills {
+            proj_entries.push(ScopeRef {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            })
+        }
+        for g in global_decl.skills {
+            let p_opt = find_scope_ref(proj_entries, g.name.clone())
+            let p_present: bool = p_opt.is_some()
+            let p_repo: str = ""
+            let p_path: str = ""
+            if p_opt is .Some(pe) {
+                p_repo = pe.repo.clone()
+                p_path = pe.path.clone()
+            }
+            if p_present {
+                if p_repo != g.repo || p_path != g.path {
+                    problems.push(skill_manager.results.DoctorProblem {
+                        code: "cross_scope_conflict",
+                        scope: "cross-scope",
+                        message: "skill '${g.name}' declared in both scopes with different sources: project=${p_repo}:${p_path}, global=${g.repo}:${g.path}",
+                        fix: "skill-manager disable ${g.name} on one side, or align the source",
+                        name: .Some(g.name.clone()),
+                    })
+                }
+            }
+        }
+    }
+
+    for r in cached_vec {
+        let detached = skill_manager.sources.detached_head(cache_root, r.clone())
+        if detached is .Some(is_detached) {
+            if is_detached {
+                problems.push(skill_manager.results.DoctorProblem {
+                    code: "cache_detached_head",
+                    scope: "cache",
+                    message: "source '${r}' is in detached HEAD state",
+                    fix: "git checkout <branch> or skill-manager source update",
+                    repo: .Some(r.clone()),
+                })
+            }
+        }
+        let dirty = skill_manager.sources.is_dirty(cache_root, r.clone())
+        if dirty is .Some(is_dirty) {
+            if is_dirty {
+                problems.push(skill_manager.results.DoctorProblem {
+                    code: "cache_dirty",
+                    scope: "cache",
+                    message: "source '${r}' has uncommitted changes",
+                    fix: "git stash or skill-manager source update",
+                    repo: .Some(r.clone()),
+                })
+            }
+        }
+    }
+
+    skill_manager.results.DoctorResult { problems: problems }
+}
+
+pub fn run_source_list(global_cfg_path: str, cache_root: str) -> skill_manager.results.SourceListResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    let keys: Vec<str> = []
+    for k in global_cfg.sources.keys_view() {
+        keys.push(k.clone())
+    }
+    keys.sort()
+    let sources: Vec<skill_manager.results.SourceStatus> = []
+    for i in 0..keys.len() {
+        let repo = keys[i].clone()
+        let commit: str = ""
+        let url: str = ""
+        if global_cfg.sources.get_view(repo.clone()) is .Some(src) {
+            commit = src.commit.clone()
+            url = src.url.clone()
+        }
+        let cached = is_dir_follow(std.path.join(cache_root, repo.clone()))
+        sources.push(skill_manager.results.SourceStatus {
+            repo: repo.clone(),
+            commit: commit,
+            url: url,
+            cached: cached,
+        })
+    }
+    skill_manager.results.SourceListResult { sources: sources }
+}
+
+pub fn run_source_add(repo: str, global_cfg_path: str, cache_root: str, mut progress: skill_manager.render.Progress) -> skill_manager.results.SourceAddResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    validate_repo_mapped(repo.clone(), "source add")?
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    if global_cfg.sources.contains(repo.clone()) && is_dir_follow(std.path.join(cache_root, repo.clone())) {
+        let commit = source_commit(global_cfg, repo.clone())
+        return skill_manager.results.SourceAddResult {
+            action: "already_exists",
+            repo: repo.clone(),
+            commit: commit,
+        }
+    }
+    progress.start("cloning ${repo}...")
+    let head: str = try {
+        skill_manager.sources.clone_source(repo.clone(), mut global_cfg, cache_root, .None)?
+    } catch {
+        err => {
+            progress.done()
+            fail source_failure(err.message.clone())
+        }
+    }
+    progress.done()
+    save_global_config_mapped(global_cfg_path, global_cfg)?
+    skill_manager.results.SourceAddResult {
+        action: "added",
+        repo: repo.clone(),
+        commit: head,
+    }
+}
+
+priv fn referencing_scopes(repo: str, proj_decl_path: str, global_decl_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let scopes: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let global_resolved = skill_manager.paths.resolve_best_effort(global_decl_path)
+    let decl_paths: Vec<str> = [proj_decl_path.clone(), global_decl_path.clone()]
+    for i in 0..decl_paths.len() {
+        let path = decl_paths[i].clone()
+        let resolved = skill_manager.paths.resolve_best_effort(path.clone())
+        if seen.contains(resolved.clone()) {
+            continue
+        }
+        seen.insert(resolved.clone())
+        let loaded = try_load_decls_for_list_sync(path, "skill declarations")
+        if loaded.ok {
+            let matched: bool = false
+            for s in loaded.decls.skills {
+                if s.repo == repo {
+                    matched = true
+                }
+            }
+            if matched {
+                if resolved == global_resolved {
+                    scopes.push("global")
+                } else {
+                    scopes.push("project")
+                }
+            }
+        }
+    }
+    scopes
+}
+
+pub fn run_source_remove(repo: str, proj_decl_path: str, global_decl_path: str, global_cfg_path: str, cache_root: str) -> skill_manager.results.SourceRemoveResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    validate_repo_mapped(repo.clone(), "source remove")?
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    if !global_cfg.sources.contains(repo.clone()) {
+        fail not_found_failure("source '${repo}' not found")
+    }
+    let referenced = referencing_scopes(repo.clone(), proj_decl_path, global_decl_path)
+    let _ = skill_manager.sources.remove_source(repo.clone(), mut global_cfg, cache_root)
+    save_global_config_mapped(global_cfg_path, global_cfg)?
+    skill_manager.results.SourceRemoveResult {
+        action: "removed",
+        repo: repo.clone(),
+        referenced_scopes: referenced,
+    }
+}
+
+pub fn run_source_update(repo: Option<str>, global_cfg_path: str, cache_root: str, mut progress: skill_manager.render.Progress) -> skill_manager.results.SourceUpdateResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let has_repo: bool = repo.is_some()
+    let repo_name: str = ""
+    if repo is .Some(r) {
+        repo_name = r.clone()
+    }
+    let global_cfg = load_global_config_mapped(global_cfg_path)?
+    let repos: Vec<str> = []
+    if has_repo {
+        if !global_cfg.sources.contains(repo_name.clone()) {
+            fail not_found_failure("source '${repo_name}' not registered (use 'source add' first)")
+        }
+        repos.push(repo_name.clone())
+    } else {
+        for k in global_cfg.sources.keys_view() {
+            repos.push(k.clone())
+        }
+        repos.sort()
+    }
+    let actions: Vec<str> = ["updated", "up-to-date", "cloned"]
+    progress.begin(repos, actions)
+    let updates: Vec<skill_manager.results.SourceEnsured> = []
+    for i in 0..repos.len() {
+        let r = repos[i].clone()
+        let ensured: skill_manager.results.SourceEnsured = if is_dir_follow(std.path.join(cache_root, r.clone())) {
+            progress.start("pulling ${r}...")
+            let pulled: (str, str) = try {
+                skill_manager.sources.pull_source(r.clone(), mut global_cfg, cache_root)?
+            } catch {
+                err => {
+                    progress.done()
+                    fail source_failure(err.message.clone())
+                }
+            }
+            if pulled.0 != pulled.1 {
+                skill_manager.results.SourceEnsured {
+                    repo: r.clone(),
+                    commit: pulled.1.clone(),
+                    action: "updated",
+                    old_commit: .Some(pulled.0.clone()),
+                }
+            } else {
+                skill_manager.results.SourceEnsured {
+                    repo: r.clone(),
+                    commit: pulled.1.clone(),
+                    action: "up_to_date",
+                    old_commit: .None,
+                }
+            }
+        } else {
+            progress.start("cloning ${r}...")
+            let head: str = try {
+                skill_manager.sources.clone_source(r.clone(), mut global_cfg, cache_root, .None)?
+            } catch {
+                err => {
+                    progress.done()
+                    fail source_failure(err.message.clone())
+                }
+            }
+            skill_manager.results.SourceEnsured {
+                repo: r.clone(),
+                commit: head,
+                action: "cloned",
+                old_commit: .None,
+            }
+        }
+        updates.push(ensured.clone())
+        progress.emit(skill_manager.render.source_outcome(ensured))
+        try {
+            skill_manager.config.save_global_config(global_cfg_path, global_cfg)?
+        } catch {
+            err => {
+                progress.done()
+                fail config_failure(err.message.clone())
+            }
+        }
+    }
+    skill_manager.results.SourceUpdateResult { updates: updates }
+}
+
+pub fn run_available_skills(repo: Option<str>, include_all: bool, cache_root: str) -> skill_manager.results.AvailableSkillsResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let has_repo: bool = repo.is_some()
+    let repo_name: str = ""
+    if repo is .Some(r) {
+        repo_name = r.clone()
+    }
+    let skills: Vec<skill_manager.results.AvailableSkillItem> = []
+    let repo_filter: Option<str> = .None
+    if has_repo {
+        validate_repo_mapped(repo_name.clone(), "source available-skills")?
+        if !is_dir_follow(std.path.join(cache_root, repo_name.clone())) {
+            fail not_found_failure("source repo '${repo_name}' is not cached (use 'source add ${repo_name}' first)")
+        }
+        let found = skill_manager.scanner.scan_skills(std.path.join(cache_root, repo_name.clone()), include_all)
+        for s in found {
+            skills.push(skill_manager.results.AvailableSkillItem {
+                name: s.name.clone(),
+                repo: repo_name.clone(),
+                path: s.path.clone(),
+                description: s.description.clone(),
+            })
+        }
+        repo_filter = .Some(repo_name.clone())
+    } else {
+        for cached_repo in skill_manager.sources.list_cached_repos(cache_root) {
+            let found = skill_manager.scanner.scan_skills(std.path.join(cache_root, cached_repo.clone()), include_all)
+            for s in found {
+                skills.push(skill_manager.results.AvailableSkillItem {
+                    name: s.name.clone(),
+                    repo: cached_repo.clone(),
+                    path: s.path.clone(),
+                    description: s.description.clone(),
+                })
+            }
+        }
+    }
+    skill_manager.results.AvailableSkillsResult {
+        repo_filter: repo_filter,
+        include_all: include_all,
+        skills: skills,
+    }
+}
+
+pub fn build_board(decl_path: str, skills_dir: str, cache_root: str, scope: str, global_decl_path: str, proj_decl_path: str, include_all: bool) -> (skill_manager.board.Board, Vec<skill_manager.results.WarningItem>) needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+    let label = declaration_label(decl_path, global_decl_path)
+    let declarations = load_declarations_for_enable(decl_path, label)?
+    let global_scope = is_global_scope(decl_path, global_decl_path)
+    let (global_hint, warnings) = load_global_hint(decl_path, global_decl_path)
+    let project_hint = load_project_hint(decl_path, global_decl_path, proj_decl_path)
+    let other_label: str = if scope == "global" {
+        "project"
+    } else {
+        "global"
+    }
+    let cached_repos = skill_manager.sources.list_cached_repos(cache_root)
+    let all_repos: Vec<str> = []
+    for r in cached_repos {
+        all_repos.push(r.clone())
+    }
+    for s in declarations.skills {
+        if is_dir_follow(std.path.join(cache_root, s.repo.clone())) && !all_repos.contains(s.repo.clone()) {
+            all_repos.push(s.repo.clone())
+        }
+    }
+    all_repos.sort()
+
+    let groups: Vec<skill_manager.board.BoardGroup> = []
+    let listed: Set<str> = Set.new()
+    for ri in 0..all_repos.len() {
+        let repo = all_repos[ri].clone()
+        let repo_dir = std.path.join(cache_root, repo.clone())
+        let scanned: Vec<skill_manager.scanner.ScannedSkill> = if is_dir_follow(repo_dir.clone()) {
+            skill_manager.scanner.scan_skills(repo_dir.clone(), include_all)
+        } else {
+            []
+        }
+        let rows: Vec<skill_manager.board.BoardRow> = []
+        let seen_paths: Set<str> = Set.new()
+        for si in 0..scanned.len() {
+            let skill = scanned[si].clone()
+            seen_paths.insert(skill.path.clone())
+            let declared_meta = skill_meta_from(find_skill_by_repo_path(declarations, repo, skill.path))
+            let row_name: str = if declared_meta.present {
+                declared_meta.name.clone()
+            } else {
+                skill.name.clone()
+            }
+            if declared_meta.present {
+                listed.insert(board_key(repo, skill.path))
+            }
+            let link_word: str = "unlinked"
+            if declared_meta.present {
+                let skill_ref = skill_manager.config.SkillRef {
+                    name: declared_meta.name.clone(),
+                    repo: repo.clone(),
+                    path: skill.path.clone(),
+                }
+                let link_status = skill_manager.links.link_status(skill_ref, cache_root, skills_dir)
+                link_word = link_status.0.clone()
+            }
+            let hit = other_hint_lookup(global_hint, project_hint, global_scope, row_name.clone())
+            let globally: bool = hit.is_some()
+            let conflict: bool = false
+            if hit is .Some(h) {
+                if h.0 != repo || h.1 != skill.path {
+                    conflict = true
+                }
+            }
+            rows.push(skill_manager.board.BoardRow {
+                name: row_name.clone(),
+                repo: repo.clone(),
+                path: skill.path.clone(),
+                description: skill.description.clone(),
+                declared: declared_meta.present,
+                link: link_word,
+                enabled_globally: globally,
+                global_conflict: conflict,
+                other_scope_label: other_label.clone(),
+                available: true,
+            })
+        }
+        let extras: Vec<skill_manager.config.SkillRef> = []
+        for s in declarations.skills {
+            if s.repo == repo && !seen_paths.contains(s.path.clone()) {
+                extras.push(skill_manager.config.SkillRef {
+                    name: s.name.clone(),
+                    repo: s.repo.clone(),
+                    path: s.path.clone(),
+                })
+            }
+        }
+        extras.sort_by { a, b => a.name.cmp(b.name).then(a.path.cmp(b.path)) }
+        for ei in 0..extras.len() {
+            let decl = extras[ei].clone()
+            let skill_dir = repo_skill_dir(cache_root, repo, decl.path)
+            let skill_md = skill_md_for_dir(skill_dir)
+            let available = is_file_follow(skill_md.clone())
+            let description: str = ""
+            if available {
+                let qopt = skill_manager.scanner.qualify_skill_file(skill_md.clone())
+                if qopt is .Some(q) {
+                    description = q.1.clone()
+                }
+            }
+            listed.insert(board_key(repo, decl.path))
+            let link_status = skill_manager.links.link_status(decl.clone(), cache_root, skills_dir)
+            let hit = other_hint_lookup(global_hint, project_hint, global_scope, decl.name.clone())
+            let globally: bool = hit.is_some()
+            let conflict: bool = false
+            if hit is .Some(h) {
+                if h.0 != repo || h.1 != decl.path {
+                    conflict = true
+                }
+            }
+            rows.push(skill_manager.board.BoardRow {
+                name: decl.name.clone(),
+                repo: repo.clone(),
+                path: decl.path.clone(),
+                description: description,
+                declared: true,
+                link: link_status.0.clone(),
+                enabled_globally: globally,
+                global_conflict: conflict,
+                other_scope_label: other_label.clone(),
+                available: available,
+            })
+        }
+        rows.sort_by { a, b => a.name.cmp(b.name).then(a.path.cmp(b.path)) }
+        if !rows.is_empty() {
+            groups.push(skill_manager.board.BoardGroup {
+                repo: .Some(repo.clone()),
+                rows: rows,
+            })
+        }
+    }
+
+    let missing: Vec<skill_manager.board.BoardRow> = []
+    for s in declarations.skills {
+        if !listed.contains(board_key(s.repo.clone(), s.path.clone())) {
+            let skill_ref = skill_manager.config.SkillRef {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            }
+            let link_status = skill_manager.links.link_status(skill_ref, cache_root, skills_dir)
+            let hit = other_hint_lookup(global_hint, project_hint, global_scope, s.name.clone())
+            let globally: bool = hit.is_some()
+            let conflict: bool = false
+            if hit is .Some(h) {
+                if h.0 != s.repo || h.1 != s.path {
+                    conflict = true
+                }
+            }
+            missing.push(skill_manager.board.BoardRow {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+                description: "",
+                declared: true,
+                link: link_status.0.clone(),
+                enabled_globally: globally,
+                global_conflict: conflict,
+                other_scope_label: other_label.clone(),
+                available: false,
+            })
+        }
+    }
+    missing.sort_by { a, b => a.name.cmp(b.name).then(a.repo.cmp(b.repo)).then(a.path.cmp(b.path)) }
+    if !missing.is_empty() {
+        groups.push(skill_manager.board.BoardGroup {
+            repo: .None,
+            rows: missing,
+        })
+    }
+    (skill_manager.board.Board { scope: scope.clone(), groups: groups }, warnings)
+}
+
+pub fn commit_board(b: skill_manager.board.Board, selected_keys: Vec<str>, warnings: Vec<skill_manager.results.WarningItem>, decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, cwd: str, home: str, global_decl_path: str, proj_decl_path: str, mut progress: skill_manager.render.Progress) -> skill_manager.results.BoardResult needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { skill_manager.results.AppError } {
+    let label = declaration_label(decl_path, global_decl_path)
+    let declarations = load_declarations_for_enable(decl_path, label)?
+    let batch: skill_manager.board.BoardPlan = try {
+        skill_manager.board.plan(b, selected_keys)?
+    } catch {
+        err => fail config_failure(err.message.clone())
+    }
+    if skill_manager.board.BoardPlan.is_empty(batch) {
+        return skill_manager.results.BoardResult {
+            scope: scope.clone(),
+            disabled: [],
+            enabled: [],
+            sync: .None,
+            warnings: warnings.clone(),
+        }
+    }
+
+    let global_scope = is_global_scope(decl_path, global_decl_path)
+    let (global_hint, _) = load_global_hint(decl_path, global_decl_path)
+    let project_hint = load_project_hint(decl_path, global_decl_path, proj_decl_path)
+    let failures: Vec<str> = []
+    for i in 0..batch.enable.len() {
+        let sref = batch.enable[i].clone()
+        let g_opt = other_hint_lookup(global_hint, project_hint, global_scope, sref.name.clone())
+        if g_opt is .Some(g) {
+            if g.0 != sref.repo || g.1 != sref.path {
+                failures.push(cross_scope_conflict(sref.name.clone(), sref.repo.clone(), sref.path.clone(), g.0.clone(), g.1.clone(), global_scope))
+            }
+        }
+    }
+    if !failures.is_empty() {
+        fail not_found_failure(std.text.join(failures, "; "))
+    }
+
+    let drop_keys: Set<str> = Set.new()
+    for i in 0..batch.disable.len() {
+        let sref = batch.disable[i].clone()
+        drop_keys.insert(board_key(sref.repo.clone(), sref.path.clone()))
+    }
+    let disabled: Vec<skill_manager.results.DisableOutcome> = []
+    for s in declarations.skills {
+        if drop_keys.contains(board_key(s.repo.clone(), s.path.clone())) {
+            let skill = skill_manager.config.SkillRef {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            }
+            let cleaned = clean_link(cache_root, skills_dir, skill, cwd, home, mut progress)?
+            let removed = cleaned.0
+            let note = cleaned.1.clone()
+            disabled.push(skill_manager.results.DisableOutcome {
+                action: "disabled",
+                name: s.name.clone(),
+                repo: .Some(s.repo.clone()),
+                path: .Some(s.path.clone()),
+                link_removed: .Some(removed),
+                link_note: note,
+            })
+        }
+    }
+    let kept: Vec<skill_manager.config.SkillRef> = []
+    for s in declarations.skills {
+        if !drop_keys.contains(board_key(s.repo.clone(), s.path.clone())) {
+            kept.push(skill_manager.config.SkillRef {
+                name: s.name.clone(),
+                repo: s.repo.clone(),
+                path: s.path.clone(),
+            })
+        }
+    }
+    for i in 0..batch.enable.len() {
+        let sref = batch.enable[i].clone()
+        kept.push(skill_manager.config.SkillRef {
+            name: sref.name.clone(),
+            repo: sref.repo.clone(),
+            path: sref.path.clone(),
+        })
+    }
+    save_declarations_mapped(decl_path, skill_manager.config.SkillDeclarations { skills: kept })?
+
+    let enabled: Vec<skill_manager.results.EnableOutcome> = []
+    for i in 0..batch.enable.len() {
+        let sref = batch.enable[i].clone()
+        let hint: Option<bool> = if global_hint.active {
+            .Some(hint_lookup(global_hint, sref.name.clone()).is_some())
+        } else {
+            .None
+        }
+        enabled.push(skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: sref.name.clone(),
+            repo: sref.repo.clone(),
+            path: sref.path.clone(),
+            enabled_globally: hint,
+            global_conflict: false,
+        })
+    }
+
+    let sync_opt: Option<skill_manager.results.SyncResult> = .None
+    if !batch.enable.is_empty() {
+        let refs: Vec<skill_manager.config.SkillRef> = []
+        for i in 0..batch.enable.len() {
+            let sref = batch.enable[i].clone()
+            refs.push(skill_manager.config.SkillRef {
+                name: sref.name.clone(),
+                repo: sref.repo.clone(),
+                path: sref.path.clone(),
+            })
+        }
+        let empty_cloned: Set<str> = Set.new()
+        let sync = ensure_sources_and_links(refs, scope, global_cfg_path, cache_root, skills_dir, empty_cloned, mut progress)?
+        sync_opt = .Some(sync)
+    }
+    skill_manager.results.BoardResult {
+        scope: scope.clone(),
+        disabled: disabled,
+        enabled: enabled,
+        sync: sync_opt,
+        warnings: warnings.clone(),
+    }
+}

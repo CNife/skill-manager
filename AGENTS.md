@@ -1,13 +1,13 @@
 # skill-manager
 
-项目级声明式 Agent Skill 管理工具（Python 3.11+ / `uv` / `typer` / `rich` / `questionary` / `ruff` / `pytest` / `just`）。
+项目级声明式 Agent Skill 管理工具（Blood v0.0.19 / `pkg/tui` / `pkg/terminal` / `pkg/ansi` / `just`）。
 
 ## 工作区
 
 - **语言**：`README.md` 与 CLI 输出使用英文；开发协作（issue、PR、agent 交流）使用中文。
 - **交付**：功能分支直接 `git push origin <branch>` 并创建 PR，CI 通过且潭渊批准后合并。
-- **门禁**：依赖与校验入口以 `justfile`、`pyproject.toml` 和 `.github/workflows/` 为准。
-- **发版**：在已同步 `origin/main` 的提交上创建 annotated tag `vX.Y.Z` 并推送，由 `.github/workflows/publish.yml` 运行检查并发布 PyPI 与 GitHub Release。
+- **门禁**：依赖与校验入口以 `justfile`、`package.blood` 和 `.github/workflows/` 为准。
+- **发版**：在已同步 `origin/main` 的提交上创建 annotated tag `vX.Y.Z` 并推送，由 `.github/workflows/publish.yml` 运行检查并构建 Linux `x86_64`/`arm64`、macOS `arm64` 预编译二进制，生成 `SHA256SUMS.txt` 并发布 GitHub Release。
 
 ## 按需参考
 

@@ -1,0 +1,253 @@
+namespace skill_manager.scanner
+
+pub struct ScannedSkill {
+    pub name: str
+    pub path: str
+    pub description: str
+}
+
+priv const QUOTE_SINGLE: u8 = 39
+priv const QUOTE_DOUBLE: u8 = 34
+priv const METADATA_KEY: str = "metadata:"
+priv const INTERNAL_KEY: str = "internal:"
+
+priv fn split_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let parts = text.split("\n")
+    for part in parts {
+        if part.ends_with("\r") {
+            lines.push(part[0..part.len() - 1].clone())
+        } else {
+            lines.push(part.clone())
+        }
+    }
+    lines
+}
+
+priv fn leading_spaces(raw: str) -> u64 {
+    loop (k: u64 = 0) {
+        if k >= raw.len() {
+            break k
+        }
+        if raw.byte(k) != ' ' {
+            break k
+        }
+        continue(k + 1)
+    }
+}
+
+priv fn find_colon(raw: str) -> Option<u64> {
+    loop (k: u64 = 0) {
+        if k >= raw.len() {
+            break .None
+        }
+        if raw.byte(k) == ':' {
+            break .Some(k)
+        }
+        continue(k + 1)
+    }
+}
+
+priv fn is_quoted(value: str) -> bool {
+    if value.len() < 2 {
+        return false
+    }
+    let first = value.byte(0)
+    let last = value.byte(value.len() - 1)
+    first == last && (first == QUOTE_DOUBLE || first == QUOTE_SINGLE)
+}
+
+priv fn frontmatter_body(text: str) -> Option<Vec<str>> {
+    let lines = split_lines(text)
+    if lines.is_empty() {
+        return .None
+    }
+    if lines[0].trim() != "---" {
+        return .None
+    }
+    for i in 1..lines.len() {
+        if lines[i].trim() == "---" {
+            let body: Vec<str> = []
+            for j in 1..i {
+                body.push(lines[j].clone())
+            }
+            return .Some(body)
+        }
+    }
+    .None
+}
+
+priv fn top_level_string_fields(fm_lines: Vec<str>) -> (str, str) {
+    let name: str = ""
+    let description: str = ""
+    for raw in fm_lines {
+        if raw.trim().is_empty() {
+            continue
+        }
+        if raw.trim_start().starts_with("#") {
+            continue
+        }
+        if leading_spaces(raw) > 0 {
+            continue
+        }
+        if find_colon(raw) is .Some(colon) {
+            let key = raw[0..colon].trim()
+            if key.is_empty() {
+                continue
+            }
+            let value_raw = raw[colon + 1..].trim()
+            let value: str = if is_quoted(value_raw) {
+                value_raw[1..value_raw.len() - 1].clone()
+            } else {
+                value_raw.clone()
+            }
+            if key == "name" {
+                name = value.clone()
+            } else if key == "description" {
+                description = value.clone()
+            }
+        }
+    }
+    (name, description)
+}
+
+priv fn metadata_internal_is_true(fm_lines: Vec<str>) -> bool {
+    let in_metadata: bool = false
+    let metadata_indent: u64 = 0
+    for raw in fm_lines {
+        if raw.trim().is_empty() {
+            continue
+        }
+        if raw.trim_start().starts_with("#") {
+            continue
+        }
+        let indent = leading_spaces(raw)
+        let stripped = raw.trim()
+        if in_metadata {
+            if indent <= metadata_indent {
+                in_metadata = false
+            } else {
+                if stripped.starts_with(INTERNAL_KEY) {
+                    let value = stripped[INTERNAL_KEY.len()..].trim()
+                    return value == "true" || value == "True" || value == "TRUE"
+                }
+                continue
+            }
+        }
+        if stripped.starts_with(METADATA_KEY) {
+            let rest = stripped[METADATA_KEY.len()..].trim()
+            if !rest.is_empty() {
+                return false
+            }
+            in_metadata = true
+            metadata_indent = indent
+        }
+    }
+    false
+}
+
+pub fn qualify_skill_file(skill_md_path: str) -> Option<(str, str, bool)> needs { std.sys.Fs } {
+    let text_opt: Option<str> = try {
+        let text = std.sys.Fs.read_text(skill_md_path)?
+        .Some(text)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    let .Some(text) = text_opt else {
+        return .None
+    }
+    let fm_opt = frontmatter_body(text)
+    let .Some(fm_lines) = fm_opt else {
+        return .None
+    }
+    let fields = top_level_string_fields(fm_lines)
+    let name = fields.0.trim()
+    let description = fields.1.trim()
+    if name.is_empty() || description.is_empty() {
+        return .None
+    }
+    if !skill_manager.config.is_safe_single_name(name) {
+        return .None
+    }
+    let is_internal = metadata_internal_is_true(fm_lines)
+    .Some((name.clone(), description.clone(), is_internal))
+}
+
+priv fn path_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let result: bool = try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.File
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    result
+}
+
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let result: bool = try {
+        let st = std.sys.Fs.stat(path)?
+        st.kind is std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    result
+}
+
+priv fn is_skip_dir_name(name: str) -> bool {
+    name == "node_modules" || name == "dist" || name == "build" || name == "__pycache__"
+}
+
+priv fn visit_dir(current: str, rel: str, include_all: bool, mut out: Vec<ScannedSkill>) needs { std.sys.Fs } {
+    let skill_md_path = std.path.join(current, "SKILL.md")
+    if path_is_file(skill_md_path) {
+        let qualified_opt: Option<(str, str, bool)> = qualify_skill_file(skill_md_path)
+        if qualified_opt is .Some(qualified) {
+            let is_internal = qualified.2
+            if include_all || !is_internal {
+                out.push(ScannedSkill {
+                    name: qualified.0.clone(),
+                    path: rel.clone(),
+                    description: qualified.1.clone(),
+                })
+            }
+        }
+        return
+    }
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+        let entries = std.sys.Fs.list(current)?
+        .Some(entries)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(entries) = entries_opt else {
+        return
+    }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        let child_path = std.path.join(current, entry.name)
+        if !path_is_dir(child_path) {
+            continue
+        }
+        if !include_all {
+            if entry.name.starts_with(".") {
+                continue
+            }
+            if is_skip_dir_name(entry.name) {
+                continue
+            }
+        }
+        let child_rel = if rel == "." {
+            entry.name.clone()
+        } else {
+            std.path.join(rel, entry.name)
+        }
+        visit_dir(child_path, child_rel, include_all, mut out)
+    }
+}
+
+pub fn scan_skills(repo_dir: str, include_all: bool) -> Vec<ScannedSkill> needs { std.sys.Fs } {
+    let found: Vec<ScannedSkill> = []
+    visit_dir(repo_dir, ".", include_all, mut found)
+    found
+}

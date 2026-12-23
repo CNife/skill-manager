@@ -9,25 +9,50 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: ${{ matrix.python-version }}
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang tmux
 
       - name: Install just
         uses: extractions/setup-just@v2
 
-      - name: Sync dependencies
-        run: uv sync --locked --group dev
+      - name: Install Blood v0.0.19
+        run: |
+          BLOOD_TAG="v0.0.19"
+          BLOOD_VER="0.0.19"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_TAG}"
+          ASSET="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
+          DL="$RUNNER_TEMP/blood"
+          mkdir -p "$DL" "$HOME/.local/blood"
+          curl -fsSL "${BASE_URL}/${ASSET}" -o "${DL}/${ASSET}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${DL}/SHA256SUMS.txt"
+          (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS.txt)
+          tar -xzf "${DL}/${ASSET}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Check
         run: just check
+
+      - name: Build
+        run: just build
+
+      - name: Smoke test built binary
+        env:
+          VERIFY_SM_RUN_ID: ci-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          H=".agents/skills/verify-skill-manager/scripts/control-skill-manager"
+          cleanup() { python3 "$H" cleanup || true; }
+          trap cleanup EXIT
+          python3 "$H" init --mode offline --no-sync
+          python3 "$H" doctor
+          python3 "$H" cli -- --version
+          python3 "$H" cli --

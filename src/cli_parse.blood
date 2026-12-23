@@ -1,0 +1,614 @@
+namespace skill_manager.cli_parse
+
+pub enum ParsedCommand {
+    Version
+    Help { text: str }
+    Root { global_scope: bool, include_all: bool, fields: Option<Vec<str>>, full: bool }
+    Sync { global_scope: bool }
+    List { global_scope: bool, fields: Option<Vec<str>>, full: bool }
+    Doctor { full: bool }
+    Enable { global_scope: bool, include_all: bool, repo: Option<str>, names: Vec<str> }
+    Disable { global_scope: bool, names: Vec<str> }
+    SourceList { fields: Option<Vec<str>> }
+    SourceAdd { repo: str }
+    SourceRemove { repo: str }
+    SourceUpdate { repo: Option<str> }
+    SourceAvailableSkills { repo: Option<str>, include_all: bool, fields: Option<Vec<str>>, full: bool }
+}
+
+priv struct ParsedOptions {
+    include_all: bool
+    full: bool
+    fields: Option<Vec<str>>
+    positionals: Vec<str>
+}
+
+pub fn is_version_fast_path(argv: Vec<str>) -> bool {
+    if argv.len() != 1 {
+        return false
+    }
+    let arg = argv[0]
+    arg == "-v" || arg == "-V" || arg == "--version"
+}
+
+priv fn usage(message: str, help: Vec<str>) -> skill_manager.results.AppError {
+    skill_manager.results.AppError {
+        code: "usage_error",
+        message: message.clone(),
+        help: help.clone(),
+        exit_code: 2,
+    }
+}
+
+priv fn unknown_flag(flag: str, cmd: str) -> skill_manager.results.AppError {
+    let message = "unknown flag $flag for `$cmd`"
+    usage(message, help_lines(cmd))
+}
+
+priv fn json_not_supported(cmd: str) -> skill_manager.results.AppError {
+    usage("--json is not supported; non-TTY stdout outputs TOON directly", help_lines(cmd))
+}
+
+priv fn all_not_supported(cmd: str) -> skill_manager.results.AppError {
+    let message = "`--all` is not supported for `$cmd`; run `skill-manager --all` without a command for the Skill Board, or use `enable --all` / `source available-skills --all`"
+    usage(message, help_lines(cmd))
+}
+
+priv fn global_not_supported(cmd: str) -> skill_manager.results.AppError {
+    let message = "`--global` is not supported for `$cmd`; it applies to sync, list, enable, disable, and the root command"
+    usage(message, help_lines(cmd))
+}
+
+priv fn unknown_command(cmd: str) -> skill_manager.results.AppError {
+    let message = "unknown command `$cmd`"
+    let help: Vec<str> = []
+    help.push("Valid commands: sync, list, enable, disable, doctor, source")
+    help.push("Run `skill-manager --help` for usage and examples")
+    usage(message, help)
+}
+
+priv fn unexpected_argument(arg: str, cmd: str) -> skill_manager.results.AppError {
+    let message = "unexpected argument `$arg` for `$cmd`"
+    usage(message, help_lines(cmd))
+}
+
+priv fn enable_requires_names() -> skill_manager.results.AppError {
+    let help: Vec<str> = []
+    help.push("Run `skill-manager enable <owner/repo> <name>...` for batch enable")
+    help.push("Run `skill-manager` in a TTY to use the interactive Skill Board")
+    usage("`enable` requires <owner/repo> <name>... or <name>... (interactive enable picker was removed)", help)
+}
+
+priv fn disable_requires_names() -> skill_manager.results.AppError {
+    let help: Vec<str> = []
+    help.push("Run `skill-manager disable <name>...` for batch disable")
+    help.push("Run `skill-manager` in a TTY to use the interactive Skill Board")
+    usage("`disable` requires <name>... (interactive disable picker was removed)", help)
+}
+
+priv fn help_text(cmd: str) -> str {
+    std.text.join(help_lines(cmd), "\n")
+}
+
+priv fn help_lines(cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if cmd == "skill-manager" {
+        out.push("Usage: skill-manager [--global] [--all] [--fields a,b] [--full]")
+        out.push("       skill-manager <command> [OPTIONS]")
+        out.push("Commands: sync, list, enable, disable, doctor, source")
+        out.push("Flags:")
+        out.push("  --global                 Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
+        out.push("  --all                    Include hidden (dot-dir) and internal skills on the Skill Board [default: false]")
+        out.push("  --fields a,b             Comma-separated output fields; allowed: name,link,repo,path,target,enabled_globally,global_conflict [default: name,link,repo,path]")
+        out.push("  --full                   Disable content truncation [default: false]")
+        out.push("  --version, -v, -V        Print version and exit")
+        out.push("  --help, -h               Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager")
+        out.push("  skill-manager --global")
+        out.push("  skill-manager --all")
+        out.push("  skill-manager list --fields name,repo,link")
+    } else if cmd == "sync" {
+        out.push("Usage: skill-manager sync [--global]")
+        out.push("Update cached sources and reconcile managed skill links for the active scope.")
+        out.push("Flags:")
+        out.push("  --global    Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager sync")
+        out.push("  skill-manager sync --global")
+        out.push("  skill-manager --global sync")
+    } else if cmd == "list" {
+        out.push("Usage: skill-manager list [--global] [--fields a,b] [--full]")
+        out.push("List declared skills and their link status for the active scope.")
+        out.push("Flags:")
+        out.push("  --global        Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
+        out.push("  --fields a,b    Comma-separated output fields; allowed: name,link,repo,path,target,enabled_globally,global_conflict [default: name,link,repo,path]")
+        out.push("  --full          Disable content truncation [default: false]")
+        out.push("  --help, -h      Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager list")
+        out.push("  skill-manager list --fields name,repo,link")
+        out.push("  skill-manager --global list --fields name,enabled_globally,global_conflict")
+    } else if cmd == "doctor" {
+        out.push("Usage: skill-manager doctor [--full]")
+        out.push("Check configuration, cache, links, and cross-scope conflicts.")
+        out.push("Flags:")
+        out.push("  --full      Disable content truncation on diagnostic details [default: false]")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager doctor")
+        out.push("  skill-manager doctor --full")
+        out.push("  skill-manager doctor --help")
+    } else if cmd == "enable" {
+        out.push("Usage: skill-manager enable [--global] [--all] <owner/repo> <name>...")
+        out.push("       skill-manager enable [--global] [--all] <name>...")
+        out.push("Enable skills in the active scope and sync their links.")
+        out.push("Flags:")
+        out.push("  --global    Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
+        out.push("  --all       Include hidden (dot-dir) and internal skills [default: false]")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager enable owner/repo skill-a skill-b")
+        out.push("  skill-manager enable skill-a skill-b")
+        out.push("  skill-manager --global enable --all owner/repo skill-a")
+    } else if cmd == "disable" {
+        out.push("Usage: skill-manager disable [--global] <name>...")
+        out.push("Remove skills from the active scope and prune their managed links.")
+        out.push("Flags:")
+        out.push("  --global    Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager disable skill-a")
+        out.push("  skill-manager disable skill-a skill-b")
+        out.push("  skill-manager --global disable skill-a")
+    } else if cmd == "source" {
+        out.push("Usage: skill-manager source <list|add|remove|update|available-skills> [OPTIONS]")
+        out.push("Manage registered source repositories.")
+        out.push("Subcommands: list, add, remove, update, available-skills")
+        out.push("Flags:")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager source list")
+        out.push("  skill-manager source add owner/repo")
+        out.push("  skill-manager source available-skills")
+    } else if cmd == "source list" {
+        out.push("Usage: skill-manager source list [--fields a,b]")
+        out.push("List registered source repositories with cache status.")
+        out.push("Flags:")
+        out.push("  --fields a,b  Comma-separated output fields; allowed: repo,commit,url,cached [default: repo,commit,cached]")
+        out.push("  --help, -h    Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager source list")
+        out.push("  skill-manager source list --fields repo,commit,url,cached")
+        out.push("  skill-manager source list --fields repo,cached")
+    } else if cmd == "source add" {
+        out.push("Usage: skill-manager source add <owner/repo>")
+        out.push("Clone and register a source repository.")
+        out.push("Flags:")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager source add owner/repo")
+        out.push("  skill-manager source add another-owner/another-repo")
+    } else if cmd == "source remove" {
+        out.push("Usage: skill-manager source remove <owner/repo>")
+        out.push("Remove a registered source repository.")
+        out.push("Flags:")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager source remove owner/repo")
+        out.push("  skill-manager source remove another-owner/another-repo")
+    } else if cmd == "source update" {
+        out.push("Usage: skill-manager source update [owner/repo]")
+        out.push("Update one registered source, or all registered sources when REPO is omitted.")
+        out.push("Flags:")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager source update")
+        out.push("  skill-manager source update owner/repo")
+    } else if cmd == "source available-skills" {
+        out.push("Usage: skill-manager source available-skills [owner/repo] [--all] [--fields a,b] [--full]")
+        out.push("List skills available in cached source repositories.")
+        out.push("Flags:")
+        out.push("  --all         Include hidden (dot-dir) and internal skills [default: false]")
+        out.push("  --fields a,b  Comma-separated output fields; allowed: name,repo,path,description [default: name,repo,path]")
+        out.push("  --full        Disable content truncation [default: false]")
+        out.push("  --help, -h    Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager source available-skills")
+        out.push("  skill-manager source available-skills owner/repo --fields name,repo,path,description")
+        out.push("  skill-manager source available-skills --all --full")
+    }
+    out
+}
+
+priv fn allowed_fields_for(cmd: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if cmd == "list" || cmd == "skill-manager" {
+        out.push("name")
+        out.push("link")
+        out.push("repo")
+        out.push("path")
+        out.push("target")
+        out.push("enabled_globally")
+        out.push("global_conflict")
+    } else if cmd == "source list" {
+        out.push("repo")
+        out.push("commit")
+        out.push("url")
+        out.push("cached")
+    } else if cmd == "source available-skills" {
+        out.push("name")
+        out.push("repo")
+        out.push("path")
+        out.push("description")
+    }
+    out
+}
+
+priv fn has_help_flag(tokens: Vec<str>) -> bool {
+    for tok in tokens {
+        if tok == "--help" || tok == "-h" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn has_version_flag(tokens: Vec<str>) -> bool {
+    for tok in tokens {
+        if tok == "--version" || tok == "-v" || tok == "-V" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn find_command_at(tokens: Vec<str>, start: u64) -> Option<u64> {
+    let i = start
+    while i < tokens.len() {
+        let tok = tokens[i].clone()
+        if tok == "--fields" {
+            i += 2
+            continue
+        }
+        if tok.starts_with("--fields=") {
+            i += 1
+            continue
+        }
+        if tok.starts_with("-") && tok != "-" {
+            i += 1
+            continue
+        }
+        return .Some(i)
+    }
+    return .None
+}
+
+priv fn slice_tokens(tokens: Vec<str>, start: u64, end: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let stop = if end > tokens.len() { tokens.len() } else { end }
+    let i = start
+    while i < stop {
+        out.push(tokens[i].clone())
+        i += 1
+    }
+    out
+}
+
+priv fn concat_tokens(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in a {
+        out.push(item.clone())
+    }
+    for item in b {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn parse_fields_value(raw: str, allowed: Vec<str>, cmd: str) -> Vec<str> fails { skill_manager.results.AppError } {
+    let parts = raw.split(",")
+    let out: Vec<str> = []
+    for part in parts {
+        let field = part.trim()
+        if field.is_empty() {
+            continue
+        }
+        if !allowed.contains(field) {
+            let allowed_list = std.text.join(allowed, ", ")
+            let message = "invalid field `$field` for `$cmd`; allowed fields: $allowed_list"
+            fail usage(message, help_lines(cmd))
+        }
+        out.push(field.clone())
+    }
+    if out.is_empty() {
+        let message = "`--fields` requires at least one field for `$cmd`"
+        fail usage(message, help_lines(cmd))
+    }
+    out
+}
+
+priv fn parse_options(
+    pre_tokens: Vec<str>,
+    post_tokens: Vec<str>,
+    cmd: str,
+    allow_all: bool,
+    allow_full: bool,
+    allow_fields: bool,
+    allowed_fields: Vec<str>,
+) -> ParsedOptions fails { skill_manager.results.AppError } {
+    let include_all = false
+    let full = false
+    let fields: Option<Vec<str>> = .None
+    let positionals: Vec<str> = []
+    let i: u64 = 0
+    while i < pre_tokens.len() {
+        let tok = pre_tokens[i].clone()
+        if tok == "--fields" {
+            if !allow_fields {
+                fail unknown_flag("--fields", cmd)
+            }
+            if i + 1 >= pre_tokens.len() {
+                let message = "`--fields` requires a comma-separated value for `$cmd`"
+                fail usage(message, help_lines(cmd))
+            }
+            let next = pre_tokens[i + 1].clone()
+            if next.starts_with("-") {
+                let message = "`--fields` requires a comma-separated value for `$cmd`"
+                fail usage(message, help_lines(cmd))
+            }
+            let parsed = parse_fields_value(next, allowed_fields, cmd)?
+            fields = .Some(parsed)
+            i += 2
+        } else if tok.starts_with("--fields=") {
+            if !allow_fields {
+                fail unknown_flag("--fields", cmd)
+            }
+            let raw = tok[9..].clone()
+            let parsed = parse_fields_value(raw, allowed_fields, cmd)?
+            fields = .Some(parsed)
+            i += 1
+        } else if tok.starts_with("-") && tok != "-" {
+            if tok == "--json" || tok.starts_with("--json=") {
+                fail json_not_supported(cmd)
+            } else if tok == "--all" {
+                if allow_all {
+                    include_all = true
+                } else if cmd == "sync" || cmd == "list" || cmd == "doctor" || cmd == "disable" {
+                    fail all_not_supported(cmd)
+                } else {
+                    fail unknown_flag(tok, cmd)
+                }
+            } else if tok == "--full" {
+                if allow_full {
+                    full = true
+                } else {
+                    fail unknown_flag(tok, cmd)
+                }
+            } else {
+                fail unknown_flag(tok, cmd)
+            }
+            i += 1
+        } else {
+            positionals.push(tok)
+            i += 1
+        }
+    }
+    for tok in post_tokens {
+        positionals.push(tok.clone())
+    }
+    ParsedOptions { include_all, full, fields, positionals }
+}
+
+priv fn is_top_command(cmd: str) -> bool {
+    cmd == "sync" || cmd == "list" || cmd == "doctor" || cmd == "enable" || cmd == "disable" || cmd == "source"
+}
+
+priv fn parse_source(
+    pre: Vec<str>,
+    post: Vec<str>,
+    src_idx: u64,
+    prefix: Vec<str>,
+    global_flag: bool,
+) -> ParsedCommand fails { skill_manager.results.AppError } {
+    let sub_opt = find_command_at(pre, src_idx + 1)
+    if sub_opt is .None {
+        if has_help_flag(pre) {
+            return .Help { text: help_text("source") }
+        }
+        if global_flag {
+            fail global_not_supported("source")
+        }
+        let between = slice_tokens(pre, src_idx + 1, pre.len())
+        let tokens = concat_tokens(prefix, between)
+        let opts = parse_options(tokens, post, "source", false, false, false, [])?
+        if opts.positionals.len() > 0 {
+            fail unexpected_argument(opts.positionals[0].clone(), "source")
+        }
+        return .Help { text: help_text("source") }
+    }
+    let sub_idx = sub_opt ?? 0
+    let sub = pre[sub_idx].clone()
+    if sub != "list" && sub != "add" && sub != "remove" && sub != "update" && sub != "available-skills" {
+        let message = "unknown command `$sub` for `source`"
+        fail usage(message, help_lines("source"))
+    }
+    let label = "source $sub"
+    if has_help_flag(pre) {
+        return .Help { text: help_text(label) }
+    }
+    if global_flag {
+        fail global_not_supported(label)
+    }
+    let between = slice_tokens(pre, src_idx + 1, sub_idx)
+    let tail = slice_tokens(pre, sub_idx + 1, pre.len())
+    let tokens = concat_tokens(concat_tokens(prefix, between), tail)
+    if sub == "list" {
+        let opts = parse_options(tokens, post, label, false, false, true, allowed_fields_for(label))?
+        if opts.positionals.len() > 0 {
+            fail unexpected_argument(opts.positionals[0].clone(), label)
+        }
+        let fields = opts.fields.clone()
+        return .SourceList { fields }
+    }
+    if sub == "add" {
+        let opts = parse_options(tokens, post, label, false, false, false, [])?
+        if opts.positionals.len() == 0 {
+            let message = "`source add` requires <owner/repo>"
+            fail usage(message, help_lines(label))
+        }
+        if opts.positionals.len() > 1 {
+            fail unexpected_argument(opts.positionals[1].clone(), label)
+        }
+        return .SourceAdd { repo: opts.positionals[0].clone() }
+    }
+    if sub == "remove" {
+        let opts = parse_options(tokens, post, label, false, false, false, [])?
+        if opts.positionals.len() == 0 {
+            let message = "`source remove` requires <owner/repo>"
+            fail usage(message, help_lines(label))
+        }
+        if opts.positionals.len() > 1 {
+            fail unexpected_argument(opts.positionals[1].clone(), label)
+        }
+        return .SourceRemove { repo: opts.positionals[0].clone() }
+    }
+    if sub == "update" {
+        let opts = parse_options(tokens, post, label, false, false, false, [])?
+        if opts.positionals.len() > 1 {
+            fail unexpected_argument(opts.positionals[1].clone(), label)
+        }
+        let repo: Option<str> = if opts.positionals.len() == 1 {
+            .Some(opts.positionals[0].clone())
+        } else {
+            .None
+        }
+        return .SourceUpdate { repo }
+    }
+    let opts = parse_options(tokens, post, label, true, true, true, allowed_fields_for(label))?
+    if opts.positionals.len() > 1 {
+        fail unexpected_argument(opts.positionals[1].clone(), label)
+    }
+    let repo: Option<str> = if opts.positionals.len() == 1 {
+        .Some(opts.positionals[0].clone())
+    } else {
+        .None
+    }
+    let include_all = opts.include_all
+    let fields = opts.fields.clone()
+    let full = opts.full
+    return .SourceAvailableSkills { repo, include_all, fields, full }
+}
+
+pub fn parse_argv(argv: Vec<str>) -> ParsedCommand fails { skill_manager.results.AppError } {
+    let pre: Vec<str> = []
+    let post: Vec<str> = []
+    let global_flag = false
+    let in_post = false
+    for tok in argv {
+        let t = tok.clone()
+        if in_post {
+            post.push(t)
+        } else if t == "--" {
+            in_post = true
+        } else if t == "--global" {
+            global_flag = true
+        } else {
+            pre.push(t)
+        }
+    }
+    let top_idx_opt = find_command_at(pre, 0)
+    if top_idx_opt is .None {
+        if has_version_flag(pre) {
+            return .Version
+        }
+        if has_help_flag(pre) {
+            return .Help { text: help_text("skill-manager") }
+        }
+        let opts = parse_options(pre, post, "skill-manager", true, true, true, allowed_fields_for("skill-manager"))?
+        if opts.positionals.len() > 0 {
+            fail unexpected_argument(opts.positionals[0].clone(), "skill-manager")
+        }
+        let include_all = opts.include_all
+        let fields = opts.fields.clone()
+        let full = opts.full
+        return .Root { global_scope: global_flag, include_all, fields, full }
+    }
+    let top_idx = top_idx_opt ?? 0
+    let cmd = pre[top_idx].clone()
+    let prefix = slice_tokens(pre, 0, top_idx)
+    if has_version_flag(prefix) {
+        return .Version
+    }
+    if !is_top_command(cmd) {
+        fail unknown_command(cmd)
+    }
+    if cmd == "source" {
+        return parse_source(pre, post, top_idx, prefix, global_flag)?
+    }
+    if has_help_flag(pre) {
+        return .Help { text: help_text(cmd) }
+    }
+    let tail = slice_tokens(pre, top_idx + 1, pre.len())
+    let tokens = concat_tokens(prefix, tail)
+    if cmd == "sync" {
+        let opts = parse_options(tokens, post, "sync", false, false, false, [])?
+        if opts.positionals.len() > 0 {
+            fail unexpected_argument(opts.positionals[0].clone(), "sync")
+        }
+        return .Sync { global_scope: global_flag }
+    }
+    if cmd == "list" {
+        let opts = parse_options(tokens, post, "list", false, true, true, allowed_fields_for("list"))?
+        if opts.positionals.len() > 0 {
+            fail unexpected_argument(opts.positionals[0].clone(), "list")
+        }
+        let fields = opts.fields.clone()
+        let full = opts.full
+        return .List { global_scope: global_flag, fields, full }
+    }
+    if cmd == "doctor" {
+        if global_flag {
+            fail global_not_supported("doctor")
+        }
+        let opts = parse_options(tokens, post, "doctor", false, true, false, [])?
+        if opts.positionals.len() > 0 {
+            fail unexpected_argument(opts.positionals[0].clone(), "doctor")
+        }
+        return .Doctor { full: opts.full }
+    }
+    if cmd == "enable" {
+        let opts = parse_options(tokens, post, "enable", true, false, false, [])?
+        if opts.positionals.len() == 0 {
+            fail enable_requires_names()
+        }
+        let include_all = opts.include_all
+        let first = opts.positionals[0].clone()
+        if !first.contains("/") {
+            for i in 1..opts.positionals.len() {
+                if opts.positionals[i].contains("/") {
+                    let message = "enable in name-resolution mode takes skill names only (no '/' arguments); use 'enable <repo> <name>' to target a specific source"
+                    fail usage(message, help_lines("enable"))
+                }
+            }
+            return .Enable { global_scope: global_flag, include_all, repo: .None, names: opts.positionals.clone() }
+        }
+        if opts.positionals.len() < 2 {
+            fail usage("`enable` requires at least one <name> after <owner/repo>", help_lines("enable"))
+        }
+        let names: Vec<str> = []
+        for i in 1..opts.positionals.len() {
+            names.push(opts.positionals[i].clone())
+        }
+        return .Enable { global_scope: global_flag, include_all, repo: .Some(first), names }
+    }
+    if cmd == "disable" {
+        let opts = parse_options(tokens, post, "disable", false, false, false, [])?
+        if opts.positionals.len() == 0 {
+            fail disable_requires_names()
+        }
+        return .Disable { global_scope: global_flag, names: opts.positionals.clone() }
+    }
+    fail unknown_command(cmd)
+}

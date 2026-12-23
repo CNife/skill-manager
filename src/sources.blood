@@ -1,0 +1,275 @@
+namespace skill_manager.sources
+
+pub struct SourceError {
+    pub message: str
+}
+
+pub fn repo_url(repo: str) -> str {
+    "https://github.com/${repo}.git"
+}
+
+priv fn path_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.Dir
+    }
+    false
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    st.is_some()
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => number,
+        .Unknown => 255u8,
+    }
+}
+
+priv fn run_git(args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { SourceError } {
+    let cmd_text: str = std.text.join(args, " ")
+    let cmd: std.sys.Command = std.sys.command("git")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail SourceError { message: "failed to run git $cmd_text" }
+    }
+    let code = exit_code(out.status)
+    if code != 0 {
+        fail SourceError { message: "git $cmd_text failed (exit $code): ${out.stderr.trim()}" }
+    }
+    out.stdout
+}
+
+priv fn materialization_dirs(dest: str) -> Option<Vec<str>> needs { std.sys.Process } fails { SourceError } {
+    let raw = run_git(["ls-tree", "-r", "--name-only", "-z", "HEAD"], dest)?
+    let paths: Vec<str> = []
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw.byte(i) == 0 {
+            if i > start {
+                paths.push(raw[start..i].clone())
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < raw.len() {
+        paths.push(raw[start..raw.len()].clone())
+    }
+    let has_root: bool = false
+    let parents: Vec<str> = []
+    for p in paths {
+        if p == "SKILL.md" {
+            has_root = true
+        } else if p.ends_with("/SKILL.md") {
+            parents.push(p[0..p.len() - 9].clone())
+        }
+    }
+    if has_root {
+        return .None
+    }
+    parents.sort()
+    let dirs: Vec<str> = []
+    for candidate in parents {
+        let covered: bool = false
+        for k in 0..dirs.len() {
+            let kept = dirs[k]
+            if candidate.starts_with(kept) && candidate.len() > kept.len() && candidate.byte(kept.len()) == '/' {
+                covered = true
+                break
+            }
+        }
+        if !covered {
+            dirs.push(candidate.clone())
+        }
+    }
+    .Some(dirs)
+}
+
+priv fn apply_materialization(dest: str) needs { std.sys.Process } fails { SourceError } {
+    let dirs_opt = materialization_dirs(dest)?
+    if dirs_opt is .Some(dirs) {
+        let args: Vec<str> = ["sparse-checkout", "set", "--cone", "--skip-checks", "--"]
+        for d in dirs {
+            args.push(d.clone())
+        }
+        let _ = run_git(args, dest)?
+    } else {
+        let _ = run_git(["sparse-checkout", "disable"], dest)?
+    }
+}
+
+priv fn git_readonly(args: Vec<str>, cache_root: str, repo: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let dest = std.path.join(cache_root, repo)
+    if !path_is_dir(dest) {
+        return .None
+    }
+    let result: Option<str> = try {
+        let out = run_git(args, dest)?
+        let captured: Option<str> = .Some(out.trim().clone())
+        captured
+    } catch {
+        SourceError { .. } => .None
+    }
+    result
+}
+
+pub fn clone_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str, url_override: Option<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+    let actual_url: str = if url_override is .Some(u) {
+        u.clone()
+    } else {
+        repo_url(repo)
+    }
+    let dest = std.path.join(cache_root, repo)
+    let root_abs = skill_manager.paths.resolve_best_effort(cache_root)
+    let dest_abs = skill_manager.paths.resolve_best_effort(dest)
+    if !skill_manager.paths.is_relative_to(dest_abs, root_abs) {
+        fail SourceError { message: "repo '$repo' escapes the cache directory (must be 'owner/repo')" }
+    }
+    if !path_exists(dest) {
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(dest)?)
+        } catch {
+            NotFound => .None
+        }
+        if parent_opt is .Some(parent) && !parent.is_empty() {
+            try {
+                std.sys.Fs.make_dir_all(parent)?
+            } catch {
+                std.sys.IoError { path: p, .. } => fail SourceError { message: "failed to create directory $p" }
+            }
+        }
+        let clone_args: Vec<str> = ["clone", "--quiet", "--filter=blob:none", "--sparse", actual_url.clone(), dest.clone()]
+        let _ = run_git(clone_args, "")?
+        try {
+            apply_materialization(dest)?
+        } catch {
+            SourceError { message } => {
+                let _cleaned: bool = try {
+                    std.sys.Fs.remove_tree(dest)?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false
+                }
+                fail SourceError { message }
+            }
+        }
+    }
+    let raw_head = run_git(["rev-parse", "HEAD"], dest)?
+    let head: str = raw_head.trim().clone()
+    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: head.clone(), url: actual_url.clone() })
+    head
+}
+
+pub fn pull_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+    let dest = std.path.join(cache_root, repo)
+    if !path_is_dir(dest) {
+        fail SourceError { message: "source repo '$repo' is not cached" }
+    }
+    let old_raw = run_git(["rev-parse", "HEAD"], dest)?
+    let old: str = old_raw.trim().clone()
+    let _ = run_git(["pull", "--quiet", "--ff-only"], dest)?
+    let new_raw = run_git(["rev-parse", "HEAD"], dest)?
+    let new: str = new_raw.trim().clone()
+    apply_materialization(dest)?
+    let url: str = if global_cfg.sources.get_view(repo) is .Some(src) {
+        src.url.clone()
+    } else {
+        repo_url(repo)
+    }
+    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: new.clone(), url })
+    (old, new)
+}
+
+pub fn remove_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str) -> bool needs { std.sys.Fs } {
+    let dest = std.path.join(cache_root, repo)
+    let had_cache = path_is_dir(dest)
+    if had_cache {
+        let _cleaned: bool = try {
+            std.sys.Fs.remove_tree(dest)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    let _ = global_cfg.sources.remove(repo)
+    had_cache
+}
+
+pub fn current_head(cache_root: str, repo: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    git_readonly(["rev-parse", "HEAD"], cache_root, repo)
+}
+
+pub fn detached_head(cache_root: str, repo: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs } {
+    let out = git_readonly(["rev-parse", "--abbrev-ref", "HEAD"], cache_root, repo)
+    if out is .Some(branch) {
+        return .Some(branch == "HEAD")
+    }
+    .None
+}
+
+pub fn is_dirty(cache_root: str, repo: str) -> Option<bool> needs { std.sys.Process, std.sys.Fs } {
+    let out = git_readonly(["status", "--porcelain", "--untracked-files=no"], cache_root, repo)
+    if out is .Some(text) {
+        return .Some(!text.is_empty())
+    }
+    .None
+}
+
+pub fn list_cached_repos(cache_root: str) -> Vec<str> needs { std.sys.Fs } {
+    let repos: Vec<str> = []
+    if !path_is_dir(cache_root) {
+        return repos
+    }
+    let owners_opt: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list(cache_root)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(owners) = owners_opt else {
+        return repos
+    }
+    owners.sort_by { a, b => a.name.cmp(b.name) }
+    for owner in owners {
+        let owner_dir = std.path.join(cache_root, owner.name)
+        if !path_is_dir(owner_dir) {
+            continue
+        }
+        let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+            .Some(std.sys.Fs.list(owner_dir)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let .Some(entries) = entries_opt else {
+            continue
+        }
+        entries.sort_by { a, b => a.name.cmp(b.name) }
+        for entry in entries {
+            if path_is_dir(std.path.join(owner_dir, entry.name)) {
+                repos.push("${owner.name}/${entry.name}")
+            }
+        }
+    }
+    repos
+}

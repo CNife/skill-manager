@@ -1,11 +1,11 @@
 ---
 name: verify-skill-manager
-description: 验证 skill-manager 的真实用户表面（CLI JSON 输出轨、Rich Human TTY 输出轨、交互式 Skill board 与 enable/disable picker，以及 .skill-manager.json、符号链接与稀疏源缓存副作用）。改动功能、验收用户路径、排查回归或提交 PR 前需要可审计证据时使用。
+description: 验证 skill-manager 的真实用户表面（AXI 纯 TOON 非 TTY 输出轨、Human TTY 输出轨、交互式 Skill Board，以及 .skill-manager.json、符号链接与稀疏源缓存副作用）。改动功能、验收用户路径、排查回归或提交 PR 前需要可审计证据时使用。
 ---
 
 # 验证 skill-manager
 
-本技能通过本仓库源码构建的 `.venv/bin/skill-manager` 驱动真实应用，在完全隔离的临时沙箱中走完用户路径并保留证据。驱动任何功能前，先读 [features/README.md](./features/README.md) 索引，再按对应功能文件作为执行配方。
+本技能通过本仓库构建的 Blood 原生二进制 `dist/skill-manager`（由 `just build` 产出，也可用环境变量 `SKILL_MANAGER_BIN` 显式指定）驱动真实应用，在完全隔离的临时沙箱中走完用户路径并保留证据。驱动任何功能前，先读 [features/README.md](./features/README.md) 索引，再按对应功能文件作为执行配方。
 
 执行入口是本技能自带的可执行 helper：
 
@@ -17,9 +17,9 @@ H=".agents/skills/verify-skill-manager/scripts/control-skill-manager"
 
 ## Launch
 
-`skill-manager` 是短命 CLI / TUI 应用，没有长期后台服务。启动分为构建工作区二进制与初始化隔离沙箱两步：
+`skill-manager` 是短命 CLI / TUI 应用，没有长期后台服务。启动分为构建工作区原生二进制与初始化隔离沙箱两步：
 
-1. 同步工作区依赖并生成 `.venv/bin/skill-manager`，同时创建独立沙箱 `/tmp/skill-manager-verify-<run_id>/`、沙箱外证据目录 `/tmp/skill-manager-verify-evidence-<run_id>/`（或 `--evidence-dir <abs-path>`）以及种子源仓库：
+1. 构建工作区二进制 `dist/skill-manager`（默认执行 `just build`；显式设置 `SKILL_MANAGER_BIN` 时直接使用该路径且不构建），同时创建独立沙箱 `/tmp/skill-manager-verify-<run_id>/`、沙箱外证据目录 `/tmp/skill-manager-verify-evidence-<run_id>/`（或 `--evidence-dir <abs-path>`）以及种子源仓库：
 
 ```bash
 export VERIFY_SM_RUN_ID="run-$(date +%s)"
@@ -28,7 +28,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
 
 - 默认 `--mode offline`：在沙箱内种下三个带 `uploadpack.allowFilter=true` 的本地 bare Git 仓库（`acme/alpha`、`acme/beta`、`acme/root-only`），并在沙箱 `$HOME/.gitconfig` 写入 `url.file://<sandbox>/remotes/.insteadOf = https://github.com/`，使真实 `skill-manager` 与真实 `git clone --filter=blob:none --sparse` 离线确定性运行。
 - 联网验证使用 `--mode github`：不写入 `insteadOf`，直接走真实 `https://github.com/CNife/skill-manager-e2e-fixture.git`。
-- 依赖已同步时可附加 `--no-sync` 跳过 `uv sync --locked --group dev`。
+- 二进制已存在时可附加 `--no-sync` 跳过 `just build`；显式设置 `SKILL_MANAGER_BIN` 时始终使用该二进制。
 
 2. 隔离边界与并发规则：
    - 沙箱重写 `HOME`、`XDG_CONFIG_HOME`、`XDG_CACHE_HOME` 与工作目录 `project`，并清除宿主机 `GIT_CONFIG_GLOBAL`、启用 `GIT_CONFIG_NOSYSTEM=1`，绝不读写宿主机 `~/.skill-manager.json`、`~/.agents/skills/`、`~/.config/skill-manager/`、`~/.cache/skill-manager/` 或默认 tmux server。
@@ -46,35 +46,35 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
 
 该命令核验 7 项条件并在任意一项失败时返回退出码 `1`：
 
-1. `workspace_binary`：待测二进制精确指向 `<repo>/.venv/bin/skill-manager`，防止误调 PATH 上过期的全局 `~/.local/bin/skill-manager`。
-2. `version_match`：待测二进制 `--version` 与 `uv run --no-sync skill-manager --version` 以及 `init` 元数据一致。
-3. `isolation_and_evidence`：`HOME`/`XDG_*`/`project` 全部位于沙箱内，且 `evidence_dir` 位于沙箱之外。
+1. `workspace_binary`：待测二进制是可执行文件且解析到 `<repo>/dist/skill-manager`（或显式指定的 `SKILL_MANAGER_BIN`），防止误调 PATH 上过期的全局 `~/.local/bin/skill-manager`。
+2. `binary_version`：`<binary> --version` 返回码为 `0` 且输出以 `skill-manager ` 开头。
+3. `isolation_and_evidence`：`home_dir`/`config_dir`/`cache_dir`/`project_dir` 全部位于沙箱内且不在真实 `$HOME` 下，且 `evidence_dir` 位于沙箱之外。
 4. `git_version`：系统 `git >= 2.36`（满足 `sparse-checkout set --cone --skip-checks` 要求）。
-5. `tmux_available`：`tmux` 可用于驱动 TTY 与交互式 TUI。
+5. `tmux_available`：`tmux` 可用于驱动 TTY 与交互式 Skill Board。
 6. `offline_insteadof_seed` / `github_mode_clean_gitconfig`：offline 模式下 `git ls-remote https://github.com/acme/alpha.git HEAD` 命中种子提交；github 模式下沙箱无 `insteadOf` 配置。
-7. `skill_manager_doctor_json`：沙箱内执行 `skill-manager doctor` 返回 `{"ok":true,"data":{"problems":[]}}`。
+7. `axi_toon_list`：在沙箱项目内以非 TTY 执行 `<binary> list`，退出码为 `0`，stdout 含 `scope:` 与 `summary:` 且不以 `{` 开头。
 
 `doctor` 失败时不得继续驱动，直接依据失败项修复或上报。
 
 ## Drive
 
-按表面选择对应的驱动子命令，禁止手写内部 Python 调用或绕过 CLI 入口：
+按表面选择对应的驱动子命令，禁止绕过 CLI 入口：
 
-- **JSON 输出轨（非 TTY stdout）**：
+- **AXI 纯 TOON 输出轨（非 TTY stdout）**：
   ```bash
   "$H" cli --evidence <feature>/<step>.json -- <skill-manager args...>
   ```
-  stdout 原样透传（可直接管道给 `jq`），退出码与被测命令一致（`0` 成功、`1` 业务错误或取消、`2` 用法错误）。传 `--cwd home` 可模拟在 `$HOME` 运行。
+  stdout 与 stderr 原样透传，退出码与被测命令一致（`0` 成功、`1` 业务错误或取消、`2` 用法错误）。证据文件是 helper 包装的结构化 JSON，字段包含 `command`、`exit_code`、`stdout`、`stderr` 与 `format: "toon"`；`stdout` 正文为 TOON，不按 JSON 解析。传 `--cwd home` 可模拟在 `$HOME` 运行。
 
-- **Human 输出轨（Rich TTY，非交互命令）**：
+- **Human 输出轨（TTY，非交互命令）**：
   ```bash
   "$H" tty-run --cols 120 --rows 36 --evidence <feature>/<step>.txt -- <skill-manager args...>
   ```
-  在独立 tmux PTY 中运行命令并等待退出，捕获完整表格、流式结果行与退出码；验证无色模式时加 `--no-color`，并在证据文件头对比 `has_ansi_color=True`（默认彩色）与 `has_ansi_color=False`（`NO_COLOR=1`）。
+  在独立 tmux PTY 中运行命令并等待退出，捕获完整圆角表格、流式结果行与退出码；验证无色模式时加 `--no-color`，并在证据文件头对比 `has_ansi_color=True`（默认彩色）与 `has_ansi_color=False`（`NO_COLOR=1`）。
 
-- **交互式 TUI（Skill board / 交互式 `enable` & `disable`）**：
+- **交互式 TUI（仅 Skill Board）**：
   ```bash
-  "$H" tui-start --session board --                         # 裸 skill-manager（或 -- --global / -- enable / -- disable）
+  "$H" tui-start --session board --                         # 裸 skill-manager（或 -- --global / -- --all）
   "$H" tui-wait --session board --text "Skills (project scope)"
   "$H" tui-send --session board --literal "read"            # 输入过滤词
   "$H" tui-send --session board Space                       # 发送按键（Down / Up / Space / Enter / Escape / BSpace / C-c）
@@ -83,6 +83,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
   "$H" tui-send --session board Enter
   "$H" tui-wait-exit --session board --evidence <feature>/exit.txt
   ```
+  看板打开时指针默认落在第一条技能（项目常规看板为 `read`），分组标题不可勾选；交互式 `enable` / `disable` picker 已移除，无参调用仅返回 `usage_error` 引导。
 
 - **推动真实上游更新（offline 模式）与功能间重置**：
   ```bash
@@ -90,7 +91,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
   "$H" reset                                                # 清空 project/home/config/cache，保留证据与上游
   ```
 
-稳定把手以各功能文件为准：JSON 字段键名、交互提示符（`Skills (project scope)`、`Skills (global scope)`、`Select source`、`Enable skills`、`Disable skills`、`unsaved +N −M`）、表格节标题（`Sources`、`Skills`、`registered sources`），不依赖行号坐标或 Tab 顺序。
+稳定把手以各功能文件为准：TOON 字段与表头（`scope:`、`summary:`、`skills[`、`outcomes[`、`warnings[`、`code:`）、看板提示符（`Skills (project scope)`、`Skills (global scope)`、`unsaved +N −M`）、表格节标题（`Sources`、`Skills`、`registered sources`），不依赖行号坐标或 Tab 顺序。
 
 ## Evidence
 
@@ -123,15 +124,15 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
 
 | 子命令 | 用途与关键参数 |
 |---|---|
-| `init [--mode offline\|github] [--evidence-dir <dir>] [--no-sync]` | 同步 `.venv` 并初始化沙箱、证据目录及种子仓库，输出实例 JSON |
-| `doctor [--evidence <rel>]` | 只读检查二进制、版本、隔离边界、git、tmux 与沙箱健康 |
-| `cli [--cwd project\|home\|<abs>] [--no-color] [--evidence <rel>] -- <args...>` | 非交互执行 `skill-manager`（JSON 轨），原样透传 stdout/stderr 与退出码 |
-| `tty-run [--cwd ...] [--cols 120] [--rows 36] [--no-color] [--timeout 15] [--evidence <rel>] -- <args...>` | 在独立 tmux PTY 中执行非交互命令（Human Rich 轨） |
-| `tui-start [--session main] [--cwd ...] [--cols 120] [--rows 36] [--no-color] -- <args...>` | 在独立 tmux session 启动交互式 Board 或 picker |
+| `init [--mode offline\|github] [--evidence-dir <dir>] [--no-sync]` | 构建 `dist/skill-manager` 并初始化沙箱、证据目录及种子仓库，输出实例元数据 JSON |
+| `doctor [--evidence <rel>]` | 只读检查原生二进制、版本、隔离边界、git、tmux、离线种子与 TOON `list` 输出 |
+| `cli [--cwd project\|home\|<abs>] [--no-color] [--evidence <rel>] -- <args...>` | 非交互执行 `skill-manager`（AXI TOON 轨），原样透传 stdout/stderr 与退出码，证据记录 `format: "toon"` |
+| `tty-run [--cwd ...] [--cols 120] [--rows 36] [--no-color] [--timeout 15] [--evidence <rel>] -- <args...>` | 在独立 tmux PTY 中执行非交互命令（Human TTY 轨） |
+| `tui-start [--session main] [--cwd ...] [--cols 120] [--rows 36] [--no-color] -- <args...>` | 在独立 tmux session 启动交互式 Skill Board（`-- --global` / `-- --all`） |
 | `tui-wait [--session main] --text <substr> [--timeout 10] [--evidence <rel>]` | 轮询等待屏幕出现文本锚点 |
-| `tui-send [--session main] [--literal] [--delay 0.08] <keys...>` | 向 TUI 发送按键名或字面文本 |
-| `tui-capture [--session main] [--full] [--evidence <rel>]` | 捕获当前 TUI 屏幕 |
-| `tui-wait-exit [--session main] [--timeout 15] [--evidence <rel>]` | 等待 TUI 退出、捕获完整输出、关闭 session 并返回退出码 |
+| `tui-send [--session main] [--literal] [--delay 0.08] <keys...>` | 向 Skill Board 发送按键名或字面文本 |
+| `tui-capture [--session main] [--full] [--evidence <rel>]` | 捕获当前 Skill Board 屏幕 |
+| `tui-wait-exit [--session main] [--timeout 15] [--evidence <rel>]` | 等待 Skill Board 退出、捕获完整输出、关闭 session 并返回退出码 |
 | `inspect [--evidence <rel>]` | 只读快照：项目/全局声明、符号链接、`config.json` 与缓存工作树文件 |
 | `push-upstream <repo> <skill> [--path <rel>] [--description <desc>]` | 仅 offline 模式：向本地 bare 上游推送新增 skill 的真实提交 |
 | `reset [--reseed]` | 清空沙箱工作区/配置/缓存并保留证据；`--reseed` 同步重建本地上游 |

@@ -1,0 +1,444 @@
+namespace skill_manager
+
+priv fn collect_argv() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let i: u64 = 0u64
+    while true {
+        let opt = std.sys.Env.arg(i)
+        if opt is .Some(arg) {
+            out.push(arg)
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    out
+}
+
+priv fn emit_line(text: str) needs { std.sys.Stdio } {
+    skill_manager.render.write_stdout(text)
+    if !text.ends_with("\n") {
+        skill_manager.render.write_stdout("\n")
+    }
+}
+
+priv fn emit_warnings(warnings: Vec<skill_manager.results.WarningItem>, color: bool) needs { std.sys.Stdio } {
+    for w in warnings {
+        skill_manager.render.write_stderr(skill_manager.render.format_warning(w.message, color))
+    }
+}
+
+priv fn emit_error(err: skill_manager.results.AppError, tty_out: bool, color: bool) -> u8 needs { std.sys.Stdio } {
+    if tty_out {
+        skill_manager.render.write_stderr(skill_manager.render.format_error(err.message, color))
+    } else {
+        emit_line(skill_manager.toon.encode_error(err))
+    }
+    if err.exit_code == 0u8 {
+        return 1u8
+    }
+    err.exit_code
+}
+
+priv struct ScopeEnv {
+    cwd: str,
+    home: str,
+    scope: str,
+    decl_path: str,
+    skills_dir: str,
+    proj_decl_path: str,
+    proj_skills_dir: str,
+    global_decl_path: str,
+    global_skills_dir: str,
+    global_cfg_path: str,
+    cache_root: str,
+}
+
+priv fn resolve_scope(global_scope: bool) -> ScopeEnv needs { std.sys.Env, std.sys.Fs } {
+    let cwd: str = skill_manager.paths.current_dir()
+    let home: str = skill_manager.paths.home_dir()
+    let proj_decl_path: str = skill_manager.paths.project_config_path(cwd)
+    let proj_skills_dir: str = skill_manager.paths.project_skills_dir(cwd)
+    let global_decl_path: str = skill_manager.paths.global_skills_config_path()
+    let global_skills_dir: str = skill_manager.paths.global_skills_dir()
+    let global_cfg_path: str = skill_manager.paths.config_file()
+    let cache_root: str = skill_manager.paths.repos_cache_dir()
+    let scope: str = if global_scope { "global" } else { "project" }
+    let decl_path: str = if global_scope { global_decl_path.clone() } else { proj_decl_path.clone() }
+    let skills_dir: str = if global_scope { global_skills_dir.clone() } else { proj_skills_dir.clone() }
+    ScopeEnv {
+        cwd: cwd,
+        home: home,
+        scope: scope,
+        decl_path: decl_path,
+        skills_dir: skills_dir,
+        proj_decl_path: proj_decl_path,
+        proj_skills_dir: proj_skills_dir,
+        global_decl_path: global_decl_path,
+        global_skills_dir: global_skills_dir,
+        global_cfg_path: global_cfg_path,
+        cache_root: cache_root,
+    }
+}
+
+priv fn dispatch(
+    parsed: skill_manager.cli_parse.ParsedCommand,
+    tty_out: bool,
+    tty_both: bool,
+    color: bool,
+    width: u64,
+) -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.sys.Clock,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} fails { skill_manager.results.AppError } {
+    match parsed {
+        skill_manager.cli_parse.ParsedCommand.Version => {
+            emit_line("skill-manager ${VERSION}")
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.Help { text } => {
+            emit_line(text)
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.Root { global_scope, include_all, fields, full } => {
+            let env = resolve_scope(global_scope)
+            if !tty_out {
+                let res = skill_manager.commands.run_home(
+                    "skill-manager",
+                    env.decl_path,
+                    env.skills_dir,
+                    env.global_cfg_path,
+                    env.cache_root,
+                    env.scope,
+                    env.global_decl_path,
+                )?
+                emit_line(skill_manager.toon.encode_home(res, fields, full))
+                return 0u8
+            }
+            if !tty_both {
+                fail skill_manager.results.AppError {
+                    code: "not_found",
+                    message: "the skill board needs a terminal; use 'enable <repo> <name>...' or 'disable <name>...' in scripts, or 'skill-manager --help' for the command list.",
+                    help: [
+                        "skill-manager enable <owner/repo> <name>",
+                        "skill-manager --help",
+                    ],
+                    exit_code: 1u8,
+                }
+            }
+            let (b, warnings) = skill_manager.commands.build_board(
+                env.decl_path,
+                env.skills_dir,
+                env.cache_root,
+                env.scope,
+                env.global_decl_path,
+                env.proj_decl_path,
+                include_all,
+            )?
+            if skill_manager.board.Board.is_empty(b) {
+                fail skill_manager.results.AppError {
+                    code: "not_found",
+                    message: "No cached repos found. Use 'skill-manager source add <repo>' to add one, or 'skill-manager enable <repo> <name>' to clone and enable directly.",
+                    help: [
+                        "skill-manager source add <owner/repo>",
+                        "skill-manager enable <owner/repo> <name>",
+                    ],
+                    exit_code: 1u8,
+                }
+            }
+            let picked: Option<Vec<str>> = try {
+                .Some(skill_manager.board_ui.run_board_ui(b)?)
+            } catch {
+                skill_manager.board_ui.BoardCancelled {} => .None
+            }
+            if picked is .Some(selected_keys) {
+                let (added, removed) = skill_manager.board.counts(b, selected_keys)
+                emit_line("? Skills (${env.scope} scope) done (+${added} −${removed})")
+                let progress = skill_manager.render.Progress.new(true, color)
+                let res = skill_manager.commands.commit_board(
+                    b,
+                    selected_keys,
+                    warnings,
+                    env.decl_path,
+                    env.skills_dir,
+                    env.global_cfg_path,
+                    env.cache_root,
+                    env.scope,
+                    env.cwd,
+                    env.home,
+                    env.global_decl_path,
+                    env.proj_decl_path,
+                    mut progress,
+                )?
+                emit_warnings(res.warnings, color)
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_board(res, env.cwd, env.home, color)
+                )
+                return 0u8
+            }
+            skill_manager.render.write_stderr("Cancelled.\n")
+            1u8
+        }
+        skill_manager.cli_parse.ParsedCommand.Sync { global_scope } => {
+            let env = resolve_scope(global_scope)
+            let progress = skill_manager.render.Progress.new(tty_out, color)
+            let res = skill_manager.commands.run_sync(
+                env.decl_path,
+                env.skills_dir,
+                env.global_cfg_path,
+                env.cache_root,
+                env.scope,
+                env.cwd,
+                env.home,
+                mut progress,
+            )?
+            if tty_out {
+                if res.sources.is_empty() && res.links.is_empty() {
+                    skill_manager.render.write_stdout(
+                        skill_manager.render.format_sync(res, env.cwd, env.home, color)
+                    )
+                }
+            } else {
+                emit_line(skill_manager.toon.encode_sync(res))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.List { global_scope, fields, full } => {
+            let env = resolve_scope(global_scope)
+            let res = skill_manager.commands.run_list(
+                env.decl_path,
+                env.skills_dir,
+                env.global_cfg_path,
+                env.cache_root,
+                env.scope,
+                env.global_decl_path,
+            )?
+            if tty_out {
+                emit_warnings(res.warnings, color)
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_list(res, color, width)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_list(res, fields, full))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.Doctor { full } => {
+            let env = resolve_scope(false)
+            let res = skill_manager.commands.run_doctor(
+                env.proj_decl_path,
+                env.proj_skills_dir,
+                env.global_decl_path,
+                env.global_skills_dir,
+                env.global_cfg_path,
+                env.cache_root,
+            )
+            if tty_out {
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_doctor(res, color, width)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_doctor(res, full))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.Enable { global_scope, include_all, repo, names } => {
+            let env = resolve_scope(global_scope)
+            let progress = skill_manager.render.Progress.new(tty_out, color)
+            let res = skill_manager.commands.run_enable(
+                env.decl_path,
+                env.skills_dir,
+                env.global_cfg_path,
+                env.cache_root,
+                env.scope,
+                env.global_decl_path,
+                env.proj_decl_path,
+                repo,
+                names,
+                include_all,
+                mut progress,
+            )?
+            if tty_out {
+                emit_warnings(res.warnings, color)
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_enable(res, env.cwd, env.home, color)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_enable(res))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.Disable { global_scope, names } => {
+            let env = resolve_scope(global_scope)
+            let progress = skill_manager.render.Progress.new(tty_out, color)
+            let res = skill_manager.commands.run_disable(
+                env.decl_path,
+                env.skills_dir,
+                env.cache_root,
+                env.scope,
+                env.cwd,
+                env.home,
+                names,
+                mut progress,
+            )?
+            if tty_out {
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_disable(res, color)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_disable(res))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.SourceList { fields } => {
+            let env = resolve_scope(false)
+            let res = skill_manager.commands.run_source_list(
+                env.global_cfg_path,
+                env.cache_root,
+            )?
+            if tty_out {
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_source_list(res, color, width)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_source_list(res, fields))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.SourceAdd { repo } => {
+            let env = resolve_scope(false)
+            let progress = skill_manager.render.Progress.new(tty_out, color)
+            let res = skill_manager.commands.run_source_add(
+                repo,
+                env.global_cfg_path,
+                env.cache_root,
+                mut progress,
+            )?
+            if tty_out {
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_source_add(res, color)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_source_add(res))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.SourceRemove { repo } => {
+            let env = resolve_scope(false)
+            let res = skill_manager.commands.run_source_remove(
+                repo,
+                env.proj_decl_path,
+                env.global_decl_path,
+                env.global_cfg_path,
+                env.cache_root,
+            )?
+            if tty_out {
+                if !res.referenced_scopes.is_empty() {
+                    let scopes: str = std.text.join(res.referenced_scopes, ", ")
+                    skill_manager.render.write_stderr(
+                        skill_manager.render.format_warning(
+                            "source '${res.repo}' is still referenced by ${scopes} declarations",
+                            color,
+                        )
+                    )
+                }
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_source_remove(res, color)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_source_remove(res))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.SourceUpdate { repo } => {
+            let env = resolve_scope(false)
+            let progress = skill_manager.render.Progress.new(tty_out, color)
+            let res = skill_manager.commands.run_source_update(
+                repo,
+                env.global_cfg_path,
+                env.cache_root,
+                mut progress,
+            )?
+            if tty_out {
+                if res.updates.is_empty() {
+                    skill_manager.render.write_stdout(
+                        skill_manager.render.format_source_update(res, color)
+                    )
+                }
+            } else {
+                emit_line(skill_manager.toon.encode_source_update(res))
+            }
+            0u8
+        }
+        skill_manager.cli_parse.ParsedCommand.SourceAvailableSkills { repo, include_all, fields, full } => {
+            let env = resolve_scope(false)
+            let res = skill_manager.commands.run_available_skills(
+                repo,
+                include_all,
+                env.cache_root,
+            )?
+            if tty_out {
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_available_skills(res, color, width)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_available_skills(res, fields, full))
+            }
+            0u8
+        }
+    }
+}
+
+priv fn run_main() -> u8 needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Stdio,
+    std.sys.Clock,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+} {
+    let argv: Vec<str> = collect_argv()
+    if skill_manager.cli_parse.is_version_fast_path(argv) {
+        emit_line("skill-manager ${VERSION}")
+        return 0u8
+    }
+    let tty_out: bool = skill_manager.render.is_stdout_tty()
+    let tty_both: bool = skill_manager.render.is_stdin_stdout_tty()
+    let color: bool = skill_manager.render.use_color(tty_out)
+    let width: u64 = skill_manager.render.terminal_width()
+    try {
+        let parsed = skill_manager.cli_parse.parse_argv(argv)?
+        dispatch(parsed, tty_out, tty_both, color, width)?
+    } catch {
+        skill_manager.results.AppError { code, message, help, exit_code } => emit_error(
+            skill_manager.results.AppError { code, message, help, exit_code },
+            tty_out,
+            color,
+        )
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host,
+        terminal.HostSys,
+        terminal.TermWakeCtlSys,
+        terminal.TermWakeSys,
+        std.os.Libc,
+        std.os.ExitCleanup,
+    } {
+        run_main()
+    }
+}

@@ -2,29 +2,41 @@
   "entities": {
     "constraint.offline-deterministic-tests": {
       "verifier_files": {
-        "tests/test_network_behavior.py": {
-          "content_hash": "922fe0bf69f756d298b9cd39924b3a88e8ee7b2277940e587f0e059b8a6b77c4"
+        ".agents/skills/verify-skill-manager/features/README.md": {
+          "content_hash": "b441908403bafb27a3a5fa83ebbb641b4b6b4f8b682060ce308367c683420aab"
+        },
+        "src/sources_tests.blood": {
+          "content_hash": "8637d3afc35278c512ba951cd10d7910d60d98b656ae0dc7032e3166e186fdc0"
         }
       }
     },
     "invariant.board-plan-validated-before-write": {
       "verifier_files": {
-        "tests/test_board.py": {
-          "content_hash": "676b5e568177043a2b8ae3c3ae2ed0c3d44bfc6cdcf0bcf33efe15276b7aee35"
+        ".agents/skills/verify-skill-manager/features/skill-board.md": {
+          "content_hash": "004437de6779b0fcf24d04c78bc842873b2f4a98899098d1a6339c59d057de17"
+        },
+        "src/board_tests.blood": {
+          "content_hash": "7301158d784883b72d8a122fb1d8aa7797033ec9638b44b7f614b0c614cf6826"
         }
       }
     },
     "invariant.sync-never-overwrites-external-entries": {
       "verifier_files": {
-        "tests/test_links.py": {
-          "content_hash": "072bd5de70929eb1798ac248245a17a7afbcb11111beb4561e7af61df694f480"
+        ".agents/skills/verify-skill-manager/features/sync-and-links.md": {
+          "content_hash": "27e64d596948a13510bbe5478720228eac3ad74eca202d9c09f021457c22d451"
+        },
+        "src/links_tests.blood": {
+          "content_hash": "2c6113a708c106eeabbe824cc75fd83271545fcdf8b9aa41dc665973076cca60"
         }
       }
     },
     "invariant.unique-single-segment-skill-names": {
       "verifier_files": {
-        "tests/test_duplicate_names.py": {
-          "content_hash": "678ba81ce89287f28c750a14bc346470161815db3e65286a91cec9afbf220f72"
+        ".agents/skills/verify-skill-manager/features/enable-and-disable.md": {
+          "content_hash": "114fd3c08692c1da9ad016f1a849977adea862253ec4126f1b9491d70bd0d074"
+        },
+        "src/scanner_tests.blood": {
+          "content_hash": "5208e124ebc2bf151fe1b0da8394e1924bae0a553f2279f40d0276ea954afb8e"
         }
       }
     }

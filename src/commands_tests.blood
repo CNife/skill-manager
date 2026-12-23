@@ -1,0 +1,1533 @@
+namespace skill_manager.commands
+
+priv struct CommandsTestError {
+    message: str
+}
+
+priv struct CommandsHarness {
+    base: str
+    bare_root: str
+    project_decl: str
+    project_skills_dir: str
+    global_decl: str
+    global_skills_dir: str
+    global_cfg_path: str
+    cache_root: str
+}
+
+priv fn commands_test_find_overlay(start: str) -> Option<str> needs { std.sys.Fs } {
+    loop (current: str = start.clone()) {
+        let candidate = std.path.join(current, ".sm-gitconfig")
+        let has: bool = try {
+            std.sys.Fs.exists(candidate)?
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if has {
+            break .Some(current)
+        }
+        let parent_opt: Option<str> = try {
+            .Some(std.path.parent(current)?)
+        } catch {
+            NotFound => .None
+        }
+        let .Some(parent) = parent_opt else {
+            break .None
+        }
+        if parent == current {
+            break .None
+        }
+        continue(parent)
+    }
+}
+
+layer skill_manager.commands.CommandsGitProcess: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let start: str = if !cmd.cwd.is_empty() {
+            cmd.cwd.clone()
+        } else if cmd.args.len() >= 2 && cmd.args[0] == "clone" {
+            cmd.args[cmd.args.len() - 1].clone()
+        } else {
+            ""
+        }
+        let entries: Vec<str> = [
+            "PATH=/usr/bin:/bin:/usr/local/bin",
+            "HOME=/tmp",
+            "GIT_CONFIG_NOSYSTEM=1",
+            "GIT_TERMINAL_PROMPT=0",
+            "LC_ALL=C",
+        ]
+        if !start.is_empty() {
+            if skill_manager.commands.commands_test_find_overlay(start) is .Some(dir) {
+                let config = std.path.join(dir.clone(), ".sm-gitconfig")
+                entries.push("HOME=${dir}")
+                entries.push("GIT_CONFIG_GLOBAL=${config}")
+            }
+        }
+        let next: std.sys.Command = std.sys.Command {
+            program: cmd.program.clone(),
+            args: cmd.args.clone(),
+            cwd: cmd.cwd.clone(),
+            env: .Some(entries),
+            stdout: cmd.stdout.clone(),
+            stderr: cmd.stderr.clone(),
+            timeout_ns: cmd.timeout_ns,
+        }
+        std.sys.Process.run_status(next)?
+    }
+    fn self_path() -> str fails { std.sys.IoError } {
+        std.sys.Process.self_path()?
+    }
+    fn pid() -> u32 {
+        std.sys.Process.pid()
+    }
+    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+        std.sys.Process.kill(pid, sig)?
+    }
+    fn ignore_sigpipe() {
+        std.sys.Process.ignore_sigpipe()
+    }
+    fn exit(code: u8) {
+        std.sys.Process.exit(code)
+    }
+}
+
+priv fn commands_test_harness(base: str) -> CommandsHarness {
+    let project_dir = std.path.join(base.clone(), "project")
+    let global_dir = std.path.join(base.clone(), "global")
+    CommandsHarness {
+        base: base.clone(),
+        bare_root: std.path.join(base.clone(), "remotes"),
+        project_decl: std.path.join(project_dir.clone(), ".skill-manager.json"),
+        project_skills_dir: std.path.join(std.path.join(project_dir.clone(), ".agents"), "skills"),
+        global_decl: std.path.join(global_dir.clone(), ".skill-manager.json"),
+        global_skills_dir: std.path.join(std.path.join(global_dir.clone(), ".agents"), "skills"),
+        global_cfg_path: std.path.join(
+            std.path.join(std.path.join(global_dir.clone(), ".config"), "skill-manager"),
+            "config.json",
+        ),
+        cache_root: std.path.join(
+            std.path.join(std.path.join(global_dir.clone(), ".cache"), "skill-manager"),
+            "repos",
+        ),
+    }
+}
+
+priv fn commands_test_setup_overlay(h: CommandsHarness) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(h.bare_root.clone())?
+    std.sys.Fs.make_dir_all(std.path.join(h.base.clone(), "work"))?
+    let text = "[url \"file://${h.bare_root}/\"]\n\tinsteadOf = https://github.com/\n"
+    std.sys.write_text(std.path.join(h.base.clone(), ".sm-gitconfig"), text)?
+}
+
+priv fn commands_test_git(args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { CommandsTestError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail CommandsTestError { message: "failed to run git" }
+    }
+    let code: u8 = match out.status {
+        .Code { code } => code,
+        .Signal { number } => number,
+        .Unknown => 255u8,
+    }
+    if code != 0 {
+        fail CommandsTestError { message: "git failed (exit $code): ${out.stderr.trim()}" }
+    }
+    out.stdout
+}
+
+priv fn commands_test_init_remote(h: CommandsHarness, owner: str, name: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { CommandsTestError, std.sys.IoError } {
+    let owner_dir = std.path.join(h.bare_root.clone(), owner.clone())
+    std.sys.Fs.make_dir_all(owner_dir.clone())?
+    let work_root = std.path.join(std.path.join(h.base.clone(), "work"), owner.clone())
+    std.sys.Fs.make_dir_all(work_root.clone())?
+    let bare = std.path.join(owner_dir.clone(), "${name}.git")
+    let work = std.path.join(work_root.clone(), name.clone())
+    let _ = commands_test_git(["init", "--quiet", "--bare", "-b", "main", bare.clone()], h.base.clone())?
+    let _ = commands_test_git(["init", "--quiet", "-b", "main", work.clone()], h.base.clone())?
+    let _ = commands_test_git(["config", "user.email", "test@example.com"], work.clone())?
+    let _ = commands_test_git(["config", "user.name", "Test"], work.clone())?
+    let _ = commands_test_git(["remote", "add", "origin", "file://$bare"], work.clone())?
+    (work, bare)
+}
+
+priv fn commands_test_commit(work: str, message: str, first_push: bool) needs { std.sys.Process } fails { CommandsTestError } {
+    let _ = commands_test_git(["add", "-A"], work.clone())?
+    let _ = commands_test_git(["commit", "-q", "-m", message.clone()], work.clone())?
+    if first_push {
+        let _ = commands_test_git(["push", "-q", "-u", "origin", "main"], work.clone())?
+    } else {
+        let _ = commands_test_git(["push", "-q", "origin", "main"], work.clone())?
+    }
+}
+
+priv fn commands_test_head(work: str) -> str needs { std.sys.Process } fails { CommandsTestError } {
+    let raw = commands_test_git(["rev-parse", "HEAD"], work.clone())?
+    raw.trim().clone()
+}
+
+priv fn commands_test_write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent_opt: Option<str> = try {
+        .Some(std.path.parent(path)?)
+    } catch {
+        NotFound => .None
+    }
+    if parent_opt is .Some(parent) && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.write_text(path, content)?
+}
+
+priv fn commands_test_write_skill(work: str, rel: str, name: str, description: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(work.clone(), rel.clone())
+    let content = "---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n"
+    let md = std.path.join(dir, "SKILL.md")
+    commands_test_write(md, content)?
+}
+
+priv fn commands_test_save_decl(path: str, skills: Vec<skill_manager.config.SkillRef>) needs { std.sys.Fs } fails { skill_manager.config.ConfigError } {
+    skill_manager.config.save_skill_declarations(
+        path.clone(),
+        skill_manager.config.SkillDeclarations { skills: skills.clone() },
+    )?
+}
+
+priv fn commands_test_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.Dir
+    }
+    false
+}
+
+priv fn commands_test_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.File
+    }
+    false
+}
+
+priv fn commands_test_find_link(links: Vec<skill_manager.results.LinkDone>, name: str) -> Option<skill_manager.results.LinkDone> {
+    for l in links {
+        if l.name == name {
+            return .Some(l.clone())
+        }
+    }
+    .None
+}
+
+priv fn commands_test_find_enabled(items: Vec<skill_manager.results.EnableOutcome>, name: str) -> Option<skill_manager.results.EnableOutcome> {
+    for item in items {
+        if item.name == name {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+priv fn commands_test_find_disabled(items: Vec<skill_manager.results.DisableOutcome>, name: str) -> Option<skill_manager.results.DisableOutcome> {
+    for item in items {
+        if item.name == name {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+priv fn commands_test_find_problem(items: Vec<skill_manager.results.DoctorProblem>, code: str) -> Option<skill_manager.results.DoctorProblem> {
+    for item in items {
+        if item.code == code {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+priv fn commands_test_find_row(board: skill_manager.board.Board, key: str) -> Option<skill_manager.board.BoardRow> {
+    for group in board.groups {
+        for row in group.rows {
+            if skill_manager.board.BoardRow.key(row) == key {
+                return .Some(row.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn commands_test_find_skill(decls: skill_manager.config.SkillDeclarations, name: str) -> Option<skill_manager.config.SkillRef> {
+    for s in decls.skills {
+        if s.name == name {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}
+
+test "source lifecycle works offline" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-sources-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work, _bare) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write(std.path.join(work.clone(), "README.md"), "# alpha\n")?
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work.clone(), "skills/write", "write", "Write skill")?
+        commands_test_write_skill(work.clone(), "skills/shared", "shared", "Shared skill")?
+        commands_test_write_skill(work.clone(), ".hidden/secret", "secret", "Hidden skill")?
+        commands_test_write(
+            std.path.join(work.clone(), "skills/internal-tool/SKILL.md"),
+            "---\nname: internal-tool\ndescription: Internal skill\nmetadata:\n  internal: true\n---\n# internal\n",
+        )?
+        commands_test_commit(work.clone(), "init", true)?
+        let head1 = commands_test_head(work.clone())?
+        let progress = skill_manager.render.Progress.new(false, false)
+
+        let added = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert added.action == "added"
+        assert added.repo == "acme/alpha"
+        assert added.commit == head1
+        assert commands_test_is_dir(std.path.join(h.cache_root.clone(), "acme/alpha/.git"))
+
+        let duplicate = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert duplicate.action == "already_exists"
+        assert duplicate.repo == "acme/alpha"
+        assert duplicate.commit == head1
+
+        let listed = run_source_list(h.global_cfg_path.clone(), h.cache_root.clone())?
+        assert listed.sources.len() == 1
+        assert listed.sources[0].repo == "acme/alpha"
+        assert listed.sources[0].commit == head1
+        assert listed.sources[0].url == "https://github.com/acme/alpha.git"
+        assert listed.sources[0].cached
+
+        let avail = run_available_skills(.None, false, h.cache_root.clone())?
+        assert avail.repo_filter.is_none()
+        assert !avail.include_all
+        assert avail.skills.len() == 3
+        let names: Vec<str> = []
+        for s in avail.skills {
+            names.push(s.name.clone())
+        }
+        assert names.contains("read")
+        assert names.contains("write")
+        assert names.contains("shared")
+        assert !names.contains("secret")
+        assert !names.contains("internal-tool")
+
+        let avail_all = run_available_skills(.None, true, h.cache_root.clone())?
+        assert avail_all.include_all
+        assert avail_all.skills.len() == 5
+        let all_names: Vec<str> = []
+        for s in avail_all.skills {
+            all_names.push(s.name.clone())
+        }
+        assert all_names.contains("secret")
+        assert all_names.contains("internal-tool")
+
+        let filtered = run_available_skills(.Some("acme/alpha"), false, h.cache_root.clone())?
+        if filtered.repo_filter is .Some(repo) {
+            assert repo == "acme/alpha"
+        } else {
+            assert false
+        }
+        assert filtered.skills.len() == 3
+
+        let proj_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), proj_skills)?
+        let global_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+        ]
+        commands_test_save_decl(h.global_decl.clone(), global_skills)?
+
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill v2")?
+        commands_test_write_skill(work.clone(), "skills/extra", "extra", "Extra skill")?
+        commands_test_commit(work.clone(), "update", false)?
+        let head2 = commands_test_head(work.clone())?
+        assert head2 != head1
+
+        let updated = run_source_update(.None, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert updated.updates.len() == 1
+        assert updated.updates[0].repo == "acme/alpha"
+        assert updated.updates[0].action == "updated"
+        assert updated.updates[0].commit == head2
+        if updated.updates[0].old_commit is .Some(old) {
+            assert old == head1
+        } else {
+            assert false
+        }
+        let cached_read = std.sys.Fs.read_text(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read/SKILL.md"))?
+        assert cached_read.contains("Read skill v2")
+        assert commands_test_is_dir(std.path.join(h.cache_root.clone(), "acme/alpha/skills/extra"))
+        let after_update = run_source_list(h.global_cfg_path.clone(), h.cache_root.clone())?
+        assert after_update.sources[0].commit == head2
+
+        let again = run_source_update(.Some("acme/alpha"), h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert again.updates.len() == 1
+        assert again.updates[0].action == "up_to_date"
+        assert again.updates[0].commit == head2
+
+        let removed = run_source_remove(
+            "acme/alpha",
+            h.project_decl.clone(),
+            h.global_decl.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )?
+        assert removed.action == "removed"
+        assert removed.repo == "acme/alpha"
+        assert removed.referenced_scopes.len() == 2
+        assert removed.referenced_scopes[0] == "project"
+        assert removed.referenced_scopes[1] == "global"
+        assert !commands_test_is_dir(std.path.join(h.cache_root.clone(), "acme/alpha"))
+        let after_remove = run_source_list(h.global_cfg_path.clone(), h.cache_root.clone())?
+        assert after_remove.sources.is_empty()
+        let missing_err: str = try {
+            let _ = run_source_remove(
+                "acme/alpha",
+                h.project_decl.clone(),
+                h.global_decl.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert missing_err == "source 'acme/alpha' not found"
+    }
+}
+
+test "enable resolves names validates atomically and reports cross-scope status" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-enable-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work_a.clone(), "skills/write", "write", "Write skill")?
+        commands_test_write_skill(work_a.clone(), "skills/shared", "shared", "Shared alpha")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "skills/shared", "shared", "Shared beta")?
+        commands_test_write_skill(work_b.clone(), "skills/only-beta", "only-beta", "Beta only")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let _ = run_source_add("acme/beta", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+
+        let first = run_enable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            .Some("acme/alpha"),
+            ["read"],
+            false,
+            mut progress,
+        )?
+        assert first.scope == "project"
+        assert first.outcomes.len() == 1
+        assert first.outcomes[0].action == "enabled"
+        assert first.outcomes[0].name == "read"
+        assert first.outcomes[0].repo == "acme/alpha"
+        assert first.outcomes[0].path == "skills/read"
+        if first.outcomes[0].enabled_globally is .Some(v) {
+            assert !v
+        } else {
+            assert false
+        }
+        assert !first.outcomes[0].global_conflict
+        if first.sync is .Some(sync) {
+            assert sync.sources.len() == 1
+            assert sync.sources[0].repo == "acme/alpha"
+            assert sync.links.len() == 1
+            assert sync.links[0].name == "read"
+            assert sync.links[0].action == "created"
+        } else {
+            assert false
+        }
+        let read_link = std.path.join(h.project_skills_dir.clone(), "read")
+        assert skill_manager.links.is_symlink(read_link.clone())
+
+        let by_name = run_enable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            .None,
+            ["only-beta"],
+            false,
+            mut progress,
+        )?
+        assert by_name.outcomes.len() == 1
+        assert by_name.outcomes[0].action == "enabled"
+        assert by_name.outcomes[0].name == "only-beta"
+        assert by_name.outcomes[0].repo == "acme/beta"
+        assert by_name.outcomes[0].path == "skills/only-beta"
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "only-beta"))
+
+        let ambiguous_err: str = try {
+            let _ = run_enable(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                .None,
+                ["shared"],
+                false,
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert ambiguous_err.contains("ambiguous across sources")
+        assert ambiguous_err.contains("acme/alpha:skills/shared")
+        assert ambiguous_err.contains("acme/beta:skills/shared")
+
+        let decl_before = std.sys.Fs.read_text(h.project_decl.clone())?
+        let batch_err: str = try {
+            let _ = run_enable(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                .Some("acme/alpha"),
+                ["write", "bogus"],
+                false,
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert batch_err.contains("skill 'bogus' not found in cached repo 'acme/alpha'")
+        assert std.sys.Fs.read_text(h.project_decl.clone())? == decl_before
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "write"))
+
+        let global_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+            skill_manager.config.SkillRef { name: "shared", repo: "acme/beta", path: "skills/shared" },
+        ]
+        commands_test_save_decl(h.global_decl.clone(), global_skills)?
+
+        let conflict_err: str = try {
+            let _ = run_enable(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                .Some("acme/alpha"),
+                ["shared"],
+                false,
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert conflict_err.contains("already enabled globally from acme/beta:skills/shared")
+        assert conflict_err.contains("cross-scope name conflict")
+        assert conflict_err.contains("skill-manager --global disable shared")
+        assert std.sys.Fs.read_text(h.project_decl.clone())? == decl_before
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "shared"))
+
+        let conflict_batch_err: str = try {
+            let _ = run_enable(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                .Some("acme/alpha"),
+                ["write", "shared"],
+                false,
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert conflict_batch_err.contains("already enabled globally from acme/beta:skills/shared")
+        assert std.sys.Fs.read_text(h.project_decl.clone())? == decl_before
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "write"))
+
+        let same_source = run_enable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            .Some("acme/alpha"),
+            ["write"],
+            false,
+            mut progress,
+        )?
+        assert same_source.outcomes.len() == 1
+        assert same_source.outcomes[0].action == "enabled"
+        assert same_source.outcomes[0].name == "write"
+        if same_source.outcomes[0].enabled_globally is .Some(v) {
+            assert v
+        } else {
+            assert false
+        }
+        assert !same_source.outcomes[0].global_conflict
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "write"))
+
+        let decls = skill_manager.config.load_skill_declarations(h.project_decl.clone(), "project config")?
+        assert decls.skills.len() == 3
+        let read_skill = commands_test_find_skill(decls.clone(), "read")
+        let write_skill = commands_test_find_skill(decls.clone(), "write")
+        let beta_skill = commands_test_find_skill(decls.clone(), "only-beta")
+        if read_skill is .Some(s) {
+            assert s.repo == "acme/alpha"
+            assert s.path == "skills/read"
+        } else {
+            assert false
+        }
+        if write_skill is .Some(s) {
+            assert s.repo == "acme/alpha"
+            assert s.path == "skills/write"
+        } else {
+            assert false
+        }
+        if beta_skill is .Some(s) {
+            assert s.repo == "acme/beta"
+            assert s.path == "skills/only-beta"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "list and home report empty and declared states" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-list-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+
+        let empty_list = run_list(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+        )?
+        assert empty_list.scope == "project"
+        assert empty_list.decl_file == h.project_decl
+        assert empty_list.skills.is_empty()
+        assert empty_list.source_rows.is_empty()
+        assert empty_list.warnings.is_empty()
+        let empty_home = run_home(
+            "skill-manager",
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+        )?
+        assert empty_home.bin == "skill-manager"
+        assert !empty_home.description.is_empty()
+        assert empty_home.registered_sources == 0
+        assert empty_home.cached_sources == 0
+        assert empty_home.list.skills.is_empty()
+
+        let (work, _bare) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work.clone(), "skills/write", "write", "Write skill")?
+        commands_test_commit(work.clone(), "init", true)?
+        let head = commands_test_head(work)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let added = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert added.action == "added"
+
+        let project_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "ghost", repo: "acme/ghost", path: "skills/ghost" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), project_skills)?
+        let read_skill = skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" }
+        let linked = skill_manager.links.ensure_link(read_skill, h.cache_root.clone(), h.project_skills_dir.clone())?
+        assert linked.action == "created"
+        let global_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+        ]
+        commands_test_save_decl(h.global_decl.clone(), global_skills)?
+
+        let listed = run_list(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+        )?
+        assert listed.scope == "project"
+        assert listed.skills.len() == 2
+        assert listed.warnings.is_empty()
+        let read_link = ""
+        let read_target = ""
+        let read_globally: bool = false
+        let read_conflict: bool = true
+        let ghost_link = ""
+        for s in listed.skills {
+            if s.name == "read" {
+                read_link = s.link.clone()
+                read_target = s.target.clone()
+                if s.enabled_globally is .Some(v) {
+                    read_globally = v
+                }
+                read_conflict = s.global_conflict
+            }
+            if s.name == "ghost" {
+                ghost_link = s.link.clone()
+            }
+        }
+        assert read_link == "linked"
+        let expected_target = skill_manager.paths.resolve_best_effort(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read"))
+        assert read_target == expected_target
+        assert read_globally
+        assert !read_conflict
+        assert ghost_link == "unlinked"
+        assert listed.source_rows.len() == 2
+        assert listed.source_rows[0].repo == "acme/alpha"
+        assert listed.source_rows[0].status == "cached"
+        assert listed.source_rows[0].head8 == skill_manager.results.short_sha(head.clone())
+        assert listed.source_rows[1].repo == "acme/ghost"
+        assert listed.source_rows[1].status == "missing"
+        assert listed.source_rows[1].head8 == "-"
+
+        let home = run_home(
+            "skill-manager",
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+        )?
+        assert home.registered_sources == 1
+        assert home.cached_sources == 1
+        assert home.list.skills.len() == 2
+        assert home.list.source_rows.len() == 2
+    }
+}
+
+test "sync clones pulls links prunes and protects links" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-sync-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work, _bare) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work.clone(), "skills/write", "write", "Write skill")?
+        commands_test_commit(work.clone(), "init", true)?
+        let head1 = commands_test_head(work)?
+        let project_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), project_skills)?
+
+        std.sys.Fs.make_dir_all(h.project_skills_dir.clone())?
+        let stale_link = std.path.join(h.project_skills_dir.clone(), "stale")
+        std.sys.Fs.symlink(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read"), stale_link.clone())?
+        let external_dir = std.path.join(h.base.clone(), "external-skill")
+        commands_test_write(
+            std.path.join(external_dir.clone(), "SKILL.md"),
+            "---\nname: external-skill\ndescription: External\n---\n# external\n",
+        )?
+        let external_link = std.path.join(h.project_skills_dir.clone(), "external-skill")
+        std.sys.Fs.symlink(external_dir.clone(), external_link.clone())?
+        let local_dir = std.path.join(h.project_skills_dir.clone(), "local-dir")
+        commands_test_write(
+            std.path.join(local_dir.clone(), "SKILL.md"),
+            "---\nname: local-dir\ndescription: Local\n---\n# local\n",
+        )?
+        let progress = skill_manager.render.Progress.new(false, false)
+
+        let sync1 = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            mut progress,
+        )?
+        assert sync1.scope == "project"
+        assert sync1.sources.len() == 1
+        assert sync1.sources[0].repo == "acme/alpha"
+        assert sync1.sources[0].action == "cloned"
+        assert sync1.sources[0].commit == head1
+        assert sync1.sources[0].old_commit.is_none()
+        let read_done = commands_test_find_link(sync1.links.clone(), "read")
+        let write_done = commands_test_find_link(sync1.links.clone(), "write")
+        let stale_done = commands_test_find_link(sync1.links.clone(), "stale")
+        if read_done is .Some(l) {
+            assert l.action == "created"
+        } else {
+            assert false
+        }
+        if write_done is .Some(l) {
+            assert l.action == "created"
+        } else {
+            assert false
+        }
+        if stale_done is .Some(l) {
+            assert l.action == "removed"
+        } else {
+            assert false
+        }
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "read"))
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "write"))
+        assert !skill_manager.links.is_symlink(stale_link.clone())
+        assert skill_manager.links.is_symlink(external_link.clone())
+        assert skill_manager.links.link_points_to(external_link.clone(), external_dir.clone())
+        assert commands_test_is_dir(local_dir.clone())
+        assert commands_test_is_file(std.path.join(local_dir.clone(), "SKILL.md"))
+        let cfg = skill_manager.config.load_global_config(h.global_cfg_path.clone())?
+        if cfg.sources.get_view("acme/alpha") is .Some(src) {
+            assert src.commit == head1
+            assert src.url == "https://github.com/acme/alpha.git"
+        } else {
+            assert false
+        }
+
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill v2")?
+        commands_test_write_skill(work.clone(), "skills/extra", "extra", "Extra skill")?
+        commands_test_commit(work.clone(), "update", false)?
+        let head2 = commands_test_head(work)?
+        assert head2 != head1
+        let sync2 = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            mut progress,
+        )?
+        assert sync2.sources.len() == 1
+        assert sync2.sources[0].action == "updated"
+        assert sync2.sources[0].commit == head2
+        if sync2.sources[0].old_commit is .Some(old) {
+            assert old == head1
+        } else {
+            assert false
+        }
+        let read_exists = commands_test_find_link(sync2.links.clone(), "read")
+        let write_exists = commands_test_find_link(sync2.links.clone(), "write")
+        if read_exists is .Some(l) {
+            assert l.action == "exists"
+        } else {
+            assert false
+        }
+        if write_exists is .Some(l) {
+            assert l.action == "exists"
+        } else {
+            assert false
+        }
+        assert skill_manager.links.is_symlink(external_link.clone())
+        assert commands_test_is_dir(local_dir.clone())
+
+        let ext_link = std.path.join(h.project_skills_dir.clone(), "ext")
+        std.sys.Fs.symlink(external_dir.clone(), ext_link.clone())?
+        let sync_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+            skill_manager.config.SkillRef { name: "extra", repo: "acme/alpha", path: "skills/extra" },
+            skill_manager.config.SkillRef { name: "ext", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "local-dir", repo: "acme/alpha", path: "skills/read" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), sync_skills)?
+        let sync3 = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            mut progress,
+        )?
+        assert sync3.sources.len() == 1
+        assert sync3.sources[0].action == "up_to_date"
+        assert sync3.sources[0].commit == head2
+        let extra_done = commands_test_find_link(sync3.links.clone(), "extra")
+        let ext_done = commands_test_find_link(sync3.links.clone(), "ext")
+        let local_done = commands_test_find_link(sync3.links.clone(), "local-dir")
+        if extra_done is .Some(l) {
+            assert l.action == "created"
+        } else {
+            assert false
+        }
+        if ext_done is .Some(l) {
+            assert l.action == "skipped"
+        } else {
+            assert false
+        }
+        if local_done is .Some(l) {
+            assert l.action == "skipped"
+        } else {
+            assert false
+        }
+        assert skill_manager.links.is_symlink(ext_link.clone())
+        assert skill_manager.links.link_points_to(ext_link.clone(), external_dir.clone())
+        assert skill_manager.links.is_symlink(external_link.clone())
+        assert commands_test_is_dir(local_dir.clone())
+        assert commands_test_is_file(std.path.join(local_dir.clone(), "SKILL.md"))
+        let pulled_read = std.sys.Fs.read_text(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read/SKILL.md"))?
+        assert pulled_read.contains("Read skill v2")
+    }
+}
+
+test "disable removes managed links and keeps external ones" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-disable-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work, _bare) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work.clone(), "skills/write", "write", "Write skill")?
+        commands_test_write_skill(work.clone(), "skills/shared", "shared", "Shared skill")?
+        commands_test_commit(work.clone(), "init", true)?
+        let project_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+            skill_manager.config.SkillRef { name: "shared", repo: "acme/alpha", path: "skills/shared" },
+            skill_manager.config.SkillRef { name: "ext", repo: "acme/alpha", path: "skills/shared" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), project_skills)?
+        let external_dir = std.path.join(h.base.clone(), "external-skill")
+        commands_test_write(
+            std.path.join(external_dir.clone(), "SKILL.md"),
+            "---\nname: external-skill\ndescription: External\n---\n# external\n",
+        )?
+        std.sys.Fs.make_dir_all(h.project_skills_dir.clone())?
+        let ext_link = std.path.join(h.project_skills_dir.clone(), "ext")
+        std.sys.Fs.symlink(external_dir.clone(), ext_link.clone())?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            mut progress,
+        )?
+
+        let disabled = run_disable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            ["read", "not-enabled", "ext", "write"],
+            mut progress,
+        )?
+        assert disabled.scope == "project"
+        assert disabled.outcomes.len() == 4
+        let read_out = commands_test_find_disabled(disabled.outcomes.clone(), "read")
+        let missing_out = commands_test_find_disabled(disabled.outcomes.clone(), "not-enabled")
+        let ext_out = commands_test_find_disabled(disabled.outcomes.clone(), "ext")
+        let write_out = commands_test_find_disabled(disabled.outcomes.clone(), "write")
+        if read_out is .Some(o) {
+            assert o.action == "disabled"
+            if o.link_removed is .Some(v) {
+                assert v
+            } else {
+                assert false
+            }
+            assert o.link_note.contains("removed")
+            if o.repo is .Some(r) {
+                assert r == "acme/alpha"
+            } else {
+                assert false
+            }
+            if o.path is .Some(p) {
+                assert p == "skills/read"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        if missing_out is .Some(o) {
+            assert o.action == "not_enabled"
+            assert o.repo.is_none()
+            assert o.path.is_none()
+            assert o.link_removed.is_none()
+            assert o.link_note.is_empty()
+        } else {
+            assert false
+        }
+        if ext_out is .Some(o) {
+            assert o.action == "disabled"
+            if o.link_removed is .Some(v) {
+                assert !v
+            } else {
+                assert false
+            }
+            assert o.link_note.contains("kept")
+            assert o.link_note.contains("points elsewhere")
+        } else {
+            assert false
+        }
+        if write_out is .Some(o) {
+            assert o.action == "disabled"
+            if o.link_removed is .Some(v) {
+                assert v
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "read"))
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "write"))
+        assert skill_manager.links.is_symlink(ext_link.clone())
+        assert skill_manager.links.link_points_to(ext_link.clone(), external_dir.clone())
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "shared"))
+        let decls = skill_manager.config.load_skill_declarations(h.project_decl.clone(), "project config")?
+        assert decls.skills.len() == 1
+        assert decls.skills[0].name == "shared"
+        assert decls.skills[0].repo == "acme/alpha"
+    }
+}
+
+test "doctor reports healthy state and each problem code" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-doctor-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work_a.clone(), "skills/write", "write", "Write skill")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "skills/only-beta", "only-beta", "Beta only")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let project_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), project_skills)?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            mut progress,
+        )?
+
+        let healthy = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )
+        assert healthy.problems.is_empty()
+
+        let read_link = std.path.join(h.project_skills_dir.clone(), "read")
+        std.sys.Fs.remove(read_link.clone())?
+        let dangling_target = std.path.join(h.cache_root.clone(), "acme/alpha/skills/missing")
+        std.sys.Fs.symlink(dangling_target, read_link.clone())?
+        let broken = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )
+        assert broken.problems.len() == 1
+        if broken.problems[0].code == "broken_link" {
+            if broken.problems[0].name is .Some(name) {
+                assert name == "read"
+            } else {
+                assert false
+            }
+            assert broken.problems[0].scope == "project"
+        } else {
+            assert false
+        }
+        let read_skill = skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" }
+        let restored = skill_manager.links.ensure_link(read_skill, h.cache_root.clone(), h.project_skills_dir.clone())?
+        assert restored.action == "updated"
+
+        let _ = run_source_add("acme/beta", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let orphan = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )
+        assert orphan.problems.len() == 1
+        assert orphan.problems[0].code == "orphan_source_registered"
+        if orphan.problems[0].repo is .Some(repo) {
+            assert repo == "acme/beta"
+        } else {
+            assert false
+        }
+        let removed = run_source_remove(
+            "acme/beta",
+            h.project_decl.clone(),
+            h.global_decl.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )?
+        assert removed.referenced_scopes.is_empty()
+
+        let missing_source_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+            skill_manager.config.SkillRef { name: "ghost", repo: "acme/ghost", path: "skills/ghost" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), missing_source_skills)?
+        let unregistered = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )
+        assert unregistered.problems.len() == 2
+        let not_registered = commands_test_find_problem(unregistered.problems.clone(), "declared_source_not_registered")
+        let unlinked = commands_test_find_problem(unregistered.problems.clone(), "unlinked")
+        if not_registered is .Some(p) {
+            if p.name is .Some(name) {
+                assert name == "ghost"
+            } else {
+                assert false
+            }
+            if p.repo is .Some(repo) {
+                assert repo == "acme/ghost"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        if unlinked is .Some(p) {
+            if p.name is .Some(name) {
+                assert name == "ghost"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let healthy_decls: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), healthy_decls)?
+        let global_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/write" },
+        ]
+        commands_test_save_decl(h.global_decl.clone(), global_skills)?
+        let cross = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )
+        assert cross.problems.len() == 2
+        let conflict = commands_test_find_problem(cross.problems.clone(), "cross_scope_conflict")
+        let global_unlinked = commands_test_find_problem(cross.problems.clone(), "unlinked")
+        if conflict is .Some(p) {
+            if p.name is .Some(name) {
+                assert name == "read"
+            } else {
+                assert false
+            }
+            assert p.scope == "cross-scope"
+        } else {
+            assert false
+        }
+        if global_unlinked is .Some(p) {
+            assert p.scope == "global"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "board builds and commits enable disable and source swap batches" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-board-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work_a.clone(), "skills/write", "write", "Write skill")?
+        commands_test_write_skill(work_a.clone(), "skills/shared", "shared", "Shared alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/extra", "extra", "Extra alpha")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "skills/shared", "shared", "Shared beta")?
+        commands_test_write_skill(work_b.clone(), "skills/only-beta", "only-beta", "Beta only")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let _ = run_source_add("acme/beta", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let initial_skills: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "shared", repo: "acme/alpha", path: "skills/shared" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), initial_skills)?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            mut progress,
+        )?
+
+        let (board, warnings) = build_board(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            false,
+        )?
+        assert board.scope == "project"
+        assert board.groups.len() == 2
+        assert warnings.is_empty()
+        let read_row = commands_test_find_row(board.clone(), "acme/alpha:skills/read")
+        let shared_alpha_row = commands_test_find_row(board.clone(), "acme/alpha:skills/shared")
+        let write_row = commands_test_find_row(board.clone(), "acme/alpha:skills/write")
+        let shared_beta_row = commands_test_find_row(board.clone(), "acme/beta:skills/shared")
+        let only_beta_row = commands_test_find_row(board.clone(), "acme/beta:skills/only-beta")
+        if read_row is .Some(r) {
+            assert r.name == "read"
+            assert r.declared
+            assert r.link == "linked"
+            assert r.available
+        } else {
+            assert false
+        }
+        if shared_alpha_row is .Some(r) {
+            assert r.name == "shared"
+            assert r.declared
+            assert r.link == "linked"
+        } else {
+            assert false
+        }
+        if write_row is .Some(r) {
+            assert r.name == "write"
+            assert !r.declared
+            assert r.link == "unlinked"
+            assert r.available
+        } else {
+            assert false
+        }
+        if shared_beta_row is .Some(r) {
+            assert r.name == "shared"
+            assert !r.declared
+            assert r.available
+        } else {
+            assert false
+        }
+        if only_beta_row is .Some(r) {
+            assert r.name == "only-beta"
+            assert !r.declared
+            assert r.available
+        } else {
+            assert false
+        }
+
+        let selected: Vec<str> = [
+            "acme/alpha:skills/read",
+            "acme/alpha:skills/write",
+            "acme/beta:skills/only-beta",
+            "acme/beta:skills/shared",
+        ]
+        let committed = commit_board(
+            board,
+            selected,
+            warnings,
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            mut progress,
+        )?
+        assert committed.disabled.len() == 1
+        assert committed.disabled[0].name == "shared"
+        if committed.disabled[0].repo is .Some(repo) {
+            assert repo == "acme/alpha"
+        } else {
+            assert false
+        }
+        if committed.disabled[0].path is .Some(path) {
+            assert path == "skills/shared"
+        } else {
+            assert false
+        }
+        if committed.disabled[0].link_removed is .Some(v) {
+            assert v
+        } else {
+            assert false
+        }
+        assert committed.enabled.len() == 3
+        let enabled_write = commands_test_find_enabled(committed.enabled.clone(), "write")
+        let enabled_only_beta = commands_test_find_enabled(committed.enabled.clone(), "only-beta")
+        let enabled_shared = commands_test_find_enabled(committed.enabled.clone(), "shared")
+        if enabled_write is .Some(o) {
+            assert o.action == "enabled"
+            assert o.repo == "acme/alpha"
+            assert o.path == "skills/write"
+        } else {
+            assert false
+        }
+        if enabled_only_beta is .Some(o) {
+            assert o.action == "enabled"
+            assert o.repo == "acme/beta"
+            assert o.path == "skills/only-beta"
+        } else {
+            assert false
+        }
+        if enabled_shared is .Some(o) {
+            assert o.action == "enabled"
+            assert o.repo == "acme/beta"
+            assert o.path == "skills/shared"
+        } else {
+            assert false
+        }
+        if committed.sync is .Some(sync) {
+            assert sync.sources.len() == 2
+            assert sync.links.len() == 3
+            let link_write = commands_test_find_link(sync.links.clone(), "write")
+            let link_only = commands_test_find_link(sync.links.clone(), "only-beta")
+            let link_shared = commands_test_find_link(sync.links.clone(), "shared")
+            if link_write is .Some(l) {
+                assert l.action == "created"
+            } else {
+                assert false
+            }
+            if link_only is .Some(l) {
+                assert l.action == "created"
+            } else {
+                assert false
+            }
+            if link_shared is .Some(l) {
+                assert l.action == "created"
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let decls = skill_manager.config.load_skill_declarations(h.project_decl.clone(), "project config")?
+        assert decls.skills.len() == 4
+        let decl_read = commands_test_find_skill(decls.clone(), "read")
+        let decl_write = commands_test_find_skill(decls.clone(), "write")
+        let decl_only = commands_test_find_skill(decls.clone(), "only-beta")
+        let decl_shared = commands_test_find_skill(decls.clone(), "shared")
+        if decl_read is .Some(s) {
+            assert s.repo == "acme/alpha"
+            assert s.path == "skills/read"
+        } else {
+            assert false
+        }
+        if decl_write is .Some(s) {
+            assert s.repo == "acme/alpha"
+            assert s.path == "skills/write"
+        } else {
+            assert false
+        }
+        if decl_only is .Some(s) {
+            assert s.repo == "acme/beta"
+            assert s.path == "skills/only-beta"
+        } else {
+            assert false
+        }
+        if decl_shared is .Some(s) {
+            assert s.repo == "acme/beta"
+            assert s.path == "skills/shared"
+        } else {
+            assert false
+        }
+        let shared_link = std.path.join(h.project_skills_dir.clone(), "shared")
+        assert skill_manager.links.is_symlink(shared_link.clone())
+        assert skill_manager.links.link_points_to(
+            shared_link.clone(),
+            std.path.join(h.cache_root.clone(), "acme/beta/skills/shared"),
+        )
+        assert !skill_manager.links.link_points_to(
+            shared_link.clone(),
+            std.path.join(h.cache_root.clone(), "acme/alpha/skills/shared"),
+        )
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "write"))
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "only-beta"))
+
+        let cross_global: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "extra", repo: "acme/beta", path: "skills/only-beta" },
+        ]
+        commands_test_save_decl(h.global_decl.clone(), cross_global)?
+        let (board2, warnings2) = build_board(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            false,
+        )?
+        let extra_row = commands_test_find_row(board2.clone(), "acme/alpha:skills/extra")
+        if extra_row is .Some(r) {
+            assert r.global_conflict
+            assert r.enabled_globally
+        } else {
+            assert false
+        }
+        let decl_before_conflict = std.sys.Fs.read_text(h.project_decl.clone())?
+        let conflict_selected: Vec<str> = [
+            "acme/alpha:skills/read",
+            "acme/alpha:skills/write",
+            "acme/alpha:skills/extra",
+            "acme/beta:skills/shared",
+        ]
+        let board_conflict_err: str = try {
+            let _ = commit_board(
+                board2,
+                conflict_selected,
+                warnings2.clone(),
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.base.clone(),
+                h.base.clone(),
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert board_conflict_err.contains("already enabled globally from acme/beta:skills/only-beta")
+        assert board_conflict_err.contains("cross-scope name conflict")
+        assert std.sys.Fs.read_text(h.project_decl.clone())? == decl_before_conflict
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "only-beta"))
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "extra"))
+
+        let (board3, warnings3) = build_board(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            false,
+        )?
+        let unchanged_selected: Vec<str> = [
+            "acme/alpha:skills/read",
+            "acme/alpha:skills/write",
+            "acme/beta:skills/shared",
+            "acme/beta:skills/only-beta",
+        ]
+        let decl_before_noop = std.sys.Fs.read_text(h.project_decl.clone())?
+        let noop = commit_board(
+            board3,
+            unchanged_selected,
+            warnings3,
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            mut progress,
+        )?
+        assert noop.disabled.is_empty()
+        assert noop.enabled.is_empty()
+        assert noop.sync.is_none()
+        assert noop.warnings.is_empty()
+        assert std.sys.Fs.read_text(h.project_decl.clone())? == decl_before_noop
+    }
+}

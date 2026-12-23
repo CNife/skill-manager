@@ -9,12 +9,22 @@
 #   - stdout: `skill-manager sync` output flows straight through, followed by
 #     exactly one `E2E_MANIFEST {...}` line emitted on EXIT (success or failure).
 #   - stderr: script-level diagnostics; `skill-manager sync` writes to stdout
-#     here (stdout is a pipe, so sync takes its JSON track), failures included.
+#     here (stdout is a pipe, so sync takes its AXI TOON output track), failures included.
 #   - exit code: the process exit code (0 = setup+sync ok, non-zero = infra fail).
 #
 # The manifest carries the isolated paths the agent needs to assert against, plus
 # `root` (the tmpdir) so a failed run can preserve the whole tree for triage.
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+if [ -n "${SKILL_MANAGER_BIN:-}" ]; then
+  BIN="$SKILL_MANAGER_BIN"
+elif [ -x "$REPO_ROOT/dist/skill-manager" ]; then
+  BIN="$REPO_ROOT/dist/skill-manager"
+else
+  BIN="skill-manager"
+fi
 
 E2E_ROOT=""
 PROJECT_DIR=""
@@ -53,6 +63,6 @@ export XDG_CACHE_HOME="$XDG_CACHE_HOME_VAL"
 #    .agents/skills/ relative to cwd. stdout passes through for the agent;
 #    a sync failure exits non-zero (set -e) and the trap still emits the manifest.
 cd "$PROJECT_DIR"
-skill-manager sync
+"$BIN" sync
 
 # trap EXIT emits the manifest on the success path too.

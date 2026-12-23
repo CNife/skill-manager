@@ -1,22 +1,21 @@
 # Enable and disable
 
-启用与禁用命令同时提供脚本友好的批量非交互接口和面向终端用户的交互式 picker：`enable` 支持自动克隆未缓存源（绝不 pull）、整批原子校验与 `--all` 发现，`disable` 宽松跳过未启用项并清理受管链接。
+启用与禁用是脚本友好的批量接口：`enable` 支持自动克隆未缓存源（绝不 pull）、整批原子校验与 `--all` 发现，`disable` 宽松跳过未启用项并清理受管链接；无参调用不再打开交互式 picker，而是在所有终端形态下以 `usage_error` 拒绝并指向批处理语法与 Skill Board。
 
 ## Sub-features
 
 - `enable-batch-autoclone` `enable <repo> <name>...` 自动克隆未缓存源、写入声明并创建链接，但不拉取已缓存源。
 - `enable-batch-atomic-fail` 批次中任一技能不存在或同名冲突时，退出码 `1` 且不修改声明文件。
-- `enable-repoless-and-all` 无 repo 参数按名称跨缓存解析；`--all` 允许启用隐藏或内部技能。
+- `enable-name-resolution` 无 repo 参数按名称跨缓存解析；同名单源唯一命中可启用，跨源歧义退出码 `1` 并列出候选。
+- `enable-repoless-and-all` `--all` 允许启用隐藏或内部技能。
 - `disable-batch-lenient` `disable <name>...` 清理已启用项并把未启用项记为 `not_enabled`（退出码 `0`）。
-- `enable-disable-interactive-tty` 在 TTY 中通过两步 picker（`Select source` → `Enable skills`）与多选 `Disable skills` 完成操作，已启用项锁定显示 `✓`。
-- `interactive-non-tty-reject` 在非 TTY 下不传参数调用 `enable` 或 `disable` 返回退出码 `1` 与 JSON 错误。
+- `enable-disable-no-args-usage` 无参 `enable` 与 `disable` 在非 TTY 与 TTY 下均以退出码 `2` 拒绝，非 TTY TOON 携带 `code: usage_error` 与批处理参数、Skill Board 引导 `help` 行。
 
 ## How to get to it (user POV)
 
 - 批量启用：`skill-manager enable <owner/repo> <name>...`、`skill-manager enable <name>...` 或附加 `--all`。
 - 批量禁用：`skill-manager disable <name>...`。
-- 交互式启用：在终端无参运行 `skill-manager enable`（或 `skill-manager enable --all`）。
-- 交互式禁用：在终端无参运行 `skill-manager disable`。
+- 交互式管理：在终端裸运行 `skill-manager` 打开 Skill Board（参见 [Skill board](./skill-board.md)）。
 
 ## Driving it with control-skill-manager
 
@@ -25,19 +24,20 @@ Preconditions:
 - 已运行 `"$H" init`（`--mode offline`）且 `"$H" doctor` 返回 `"ok": true`。
 - 沙箱处于干净空态（若此前执行过 `push-upstream` 或其他功能，先运行 `"$H" reset --reseed`）。
 
-- **验证空项目无参 `disable` 不触发 TTY 检查。** 在空项目运行 `"$H" cli --evidence enable-and-disable/disable-empty.json -- disable`。退出码 `0`，返回 `{"ok":true,"data":{"results":[]}}`。
-- **冷启动自动克隆并批量启用。** 运行 `"$H" cli --evidence enable-and-disable/enable-batch.json -- enable acme/alpha read write`。退出码 `0`，`data.results` 两项均为 `"action":"enabled"`，`data.sync.sources[0]` 为 `acme/alpha`（`"action":"cloned"`），`data.sync.links` 创建 `read` 与 `write`。
-- **验证幂等与原子失败。** 运行 `"$H" cli --evidence enable-and-disable/enable-idempotent.json -- enable acme/alpha read`，退出码 `0`，`data.results[0].action` 为 `"already_enabled"` 且不包含 `data.sync`。再运行 `"$H" cli --evidence enable-and-disable/enable-atomic-fail.json -- enable acme/alpha shared nonexistent`。退出码 `1`，JSON `error.code` 为 `"not_found"`。运行 `"$H" inspect --evidence enable-and-disable/after-atomic-fail-state.json`，确认 `project_config.skills` 仍只有 `read` 与 `write`，未部分写入 `shared`。
-- **验证缓存不拉取不变量与 `--all` 启用隐藏/内部技能。** 推送上游新提交 `"$H" push-upstream acme/alpha upstream-new --description "Added after cache"`，运行 `"$H" cli --evidence enable-and-disable/enable-no-pull.json -- enable acme/alpha upstream-new`，退出码 `1`（`not_found`，证明 `enable` 不拉取已缓存源）。对未传 `--all` 运行 `"$H" cli --evidence enable-and-disable/enable-hidden-denied.json -- enable acme/alpha secret`，退出码 `1` 且错误信息提示 `--all`。再运行 `"$H" cli --evidence enable-and-disable/enable-hidden-all.json -- enable --all acme/alpha secret internal-tool`，退出码 `0` 且 `secret` 与 `internal-tool` 均成功链接。
-- **验证非 TTY 拒绝交互式入口（`enable` 与非空项目 `disable`）。** 运行 `"$H" cli --evidence enable-and-disable/enable-non-tty.json -- enable`，退出码 `1`，JSON `error.message` 含 `interactive enable requires a TTY`。运行 `"$H" cli --evidence enable-and-disable/disable-non-tty.json -- disable`，退出码 `1`，JSON `error.message` 含 `interactive disable requires a TTY`。
-- **验证无 repo 跨缓存按名解析（歧义拒绝与唯一命中）。** 先执行 `"$H" cli -- source add acme/beta`。运行 `"$H" cli --evidence enable-and-disable/enable-repoless-ambiguous.json -- enable shared`，退出码 `1` 且 `error.message` 含 `ambiguous across sources`。再运行 `"$H" cli --evidence enable-and-disable/enable-repoless-unique.json -- enable review`，退出码 `0` 且 `data.results[0].action` 为 `"enabled"`；随后运行 `"$H" cli -- disable review` 清理以便交互式测试重新启用。
-- **验证交互式两步 `enable`（TTY）。** 启动交互 picker：`"$H" tui-start --session en -- enable`，等待第一步提示 `"$H" tui-wait --session en --text "Select source"`，捕获 `"$H" tui-capture --session en --evidence enable-and-disable/picker-step1.txt`。发送 `Down` 选中 `acme/beta` 再发 `Enter`：`"$H" tui-send --session en Down Enter`。等待第二步 `"$H" tui-wait --session en --text "Enable skills"`，输入过滤词 `"$H" tui-send --session en --literal "review"`，等待过滤栏锚点 `"$H" tui-wait --session en --text "/ review..."`，按空格勾选 `"$H" tui-send --session en Space`，捕获 `"$H" tui-capture --session en --evidence enable-and-disable/picker-step2.txt`，提交 `"$H" tui-send --session en Enter`，等待退出 `"$H" tui-wait-exit --session en --evidence enable-and-disable/picker-enable-exit.txt`。退出码 `0`，输出含 `✓  review  enabled  acme/beta:skills/review`。
-- **验证批量宽松禁用与交互式禁用。** 运行 `"$H" cli --evidence enable-and-disable/disable-batch.json -- disable write internal-tool ghost`。退出码 `0`，`data.results` 中 `write` 与 `internal-tool` 为 `"disabled"`（`"link_removed":true`）、`ghost` 为 `"not_enabled"`。随后启动交互式禁用：`"$H" tui-start --session dis -- disable`，等待 `"$H" tui-wait --session dis --text "Disable skills"`，过滤 `"$H" tui-send --session dis --literal "secret"`，等待过滤栏锚点 `"$H" tui-wait --session dis --text "/ secret..."`，按 `Space` 后捕获 `"$H" tui-capture --session dis --evidence enable-and-disable/picker-disable-checked.txt`，发 `Enter` 提交并用 `"$H" tui-wait-exit --session dis --evidence enable-and-disable/picker-disable-exit.txt` 确认退出码 `0` 且 `secret` 被移除。
-- **第二视角核验最终状态。** 运行 `"$H" inspect --evidence enable-and-disable/final-state.json`，确认 `project_config.skills` 仅剩 `read` 与 `review`，`project_links` 与之一致，且 `cached_repos["acme/alpha"].head` 仍为初始种子提交（未拉取 `upstream-new`）。
+- **冷启动自动克隆并批量启用。** 运行 `"$H" cli --evidence enable-and-disable/enable-batch.json -- enable acme/alpha read write`。退出码 `0`，TOON 含 `summary: "2 skills (2 enabled, 0 already_enabled); 1 source (cloned 1); 2 links (created 2)"`、表头 `outcomes[2]{action,name,repo,path,enabled_globally}:` 与行 `enabled,read,acme/alpha,skills/read,false`、`enabled,write,acme/alpha,skills/write,false`；`sync:` 块含 `sources[1]{repo,commit,action}:` 行 `acme/alpha,<40 位 commit>,cloned` 与 `links[2]{name,action,target}:` 的 `read,created,`、`write,created,`。
+- **验证幂等与原子失败。** 运行 `"$H" cli --evidence enable-and-disable/enable-idempotent.json -- enable acme/alpha read`，退出码 `0`，TOON 含 `summary: "1 skill (0 enabled, 1 already_enabled)"`、表头 `outcomes[1]{action,name,repo,path,enabled_globally}:` 与行 `already_enabled,read,acme/alpha,skills/read,false`，且不含 `sync:` 块。再运行 `"$H" cli --evidence enable-and-disable/enable-atomic-fail.json -- enable acme/alpha shared nonexistent`。退出码 `1`，TOON 含 `code: not_found` 与 `nonexistent` / `not found`。运行 `"$H" inspect --evidence enable-and-disable/after-atomic-fail-state.json`，确认 `project_config.skills` 仍只有 `read` 与 `write`，未部分写入 `shared`。
+- **验证缓存不拉取不变量与 `--all` 启用隐藏/内部技能。** 推送上游新提交 `"$H" push-upstream acme/alpha upstream-new --description "Added after cache"`，运行 `"$H" cli --evidence enable-and-disable/enable-no-pull.json -- enable acme/alpha upstream-new`，退出码 `1` 且 TOON 含 `code: not_found` 与 `not found`，证明 `enable` 不拉取已缓存源。对未传 `--all` 运行 `"$H" cli --evidence enable-and-disable/enable-hidden-denied.json -- enable acme/alpha secret`，退出码 `1` 且 TOON 错误给出 `--all` 提示。再运行 `"$H" cli --evidence enable-and-disable/enable-hidden-all.json -- enable --all acme/alpha secret internal-tool`，退出码 `0`，TOON 含 `summary: "2 skills (2 enabled, 0 already_enabled); 1 source (up_to_date 1); 2 links (created 2)"`、行 `enabled,secret,acme/alpha,.hidden/secret,false` 与 `enabled,internal-tool,acme/alpha,skills/internal-tool,false`，以及两条 `created` 链接行。
+- **验证无参 `enable` / `disable` 的非 TTY 拒绝与双引导。** 运行 `"$H" cli --evidence enable-and-disable/enable-non-tty.json -- enable`，退出码 `2`，TOON 含 `code: usage_error`、`interactive enable picker was removed`、帮助行 `` Run `skill-manager enable <owner/repo> <name>...` for batch enable `` 与 `` Run `skill-manager` in a TTY to use the interactive Skill Board ``。运行 `"$H" cli --evidence enable-and-disable/disable-non-tty.json -- disable`，退出码 `2`，TOON 含 `code: usage_error`、`interactive disable picker was removed`、帮助行 `` Run `skill-manager disable <name>...` for batch disable `` 与 Skill Board 引导行。
+- **验证无参 `enable` / `disable` 的 TTY 拒绝。** 运行 `"$H" tty-run --evidence enable-and-disable/enable-tty.txt -- enable` 与 `"$H" tty-run --evidence enable-and-disable/disable-tty.txt -- disable`，两者退出码均为 `2`（解析层错误类型为 `usage_error`，已在非 TTY TOON 轨断言 `code:`），Human 输出含 `✗  Error:`、批处理语法 `<owner/repo> <name>...` / `<name>...` 与 `interactive enable picker was removed` / `interactive disable picker was removed`，不进入任何交互界面；Human 错误行不重复打印 TOON `help[]` 中的 Skill Board 引导，完整引导以上一配方的非 TTY TOON 为准。
+- **验证无 repo 跨缓存按名解析（歧义拒绝与唯一命中）。** 先执行 `"$H" cli -- source add acme/beta`。运行 `"$H" cli --evidence enable-and-disable/enable-repoless-ambiguous.json -- enable shared`，退出码 `1`，TOON 含 `code: not_found` 与 `ambiguous across sources`，并列出 `acme/alpha:skills/shared, acme/beta:skills/shared`。再运行 `"$H" cli --evidence enable-and-disable/enable-repoless-unique.json -- enable review`，退出码 `0`，TOON 含表头 `outcomes[1]{action,name,repo,path,enabled_globally}:` 与行 `enabled,review,acme/beta,skills/review,false`；随后运行 `"$H" cli -- disable review` 清理。
+- **验证批量宽松禁用与 `--all` 项的清理。** 运行 `"$H" cli --evidence enable-and-disable/disable-batch.json -- disable write internal-tool secret ghost`。退出码 `0`，TOON 含 `summary: "4 skills (3 disabled, 1 not_enabled), 3 links removed"`、表头 `outcomes[4]{action,name,repo,path,link_removed,link_note}:`，行 `disabled,write,acme/alpha,skills/write,true,removed .agents/skills/write`、`disabled,internal-tool,acme/alpha,skills/internal-tool,true,removed .agents/skills/internal-tool`、`disabled,secret,acme/alpha,.hidden/secret,true,removed .agents/skills/secret` 与 `not_enabled,ghost,null,null,null,""`。
+- **第二视角核验最终状态。** 运行 `"$H" inspect --evidence enable-and-disable/final-state.json`，确认 `project_config.skills` 仅剩 `read`（`acme/alpha`），`project_links` 与之一致，且 `cached_repos["acme/alpha"].head` 仍为初始种子提交（未拉取 `upstream-new`）。
 
 ## Gotchas
 
 - `enable <repo> <name>` 克隆了新源后，即使批次校验失败（例如技能名拼错），新克隆的源仍保留并注册在 `config.json` 中（刻意避免留下孤立缓存），但 `.skill-manager.json` 不会被写入。
-- 在空项目下非交互运行 `disable` 且不传参数（`cli -- disable`）直接返回空成功（`{"ok":true,"data":{"results":[]}}`），不会触发 TTY 检查；只有存在已声明技能时无参 `disable` 才要求 TTY。
-- 交互式 `enable` 列表里已启用的技能行显示绿底黑字 ` ✓ `（提示文案 `✓ green=project locked`）且处于锁定状态，按 `Space` 是 no-op，不能通过 `enable` 取消启用。
-- `enable` 对已缓存源永远不执行 `git pull`，即使上游已推新提交也不会自动拉取；要看到上游新技能须先执行 `source update`（或对已被声明引用的源执行 `sync`）。本配方使用了 `push-upstream`，下一条功能前须运行 `"$H" reset --reseed`。
+- `enable` 对已缓存源永远不执行 `git pull`，即使上游已推新提交也不会自动拉取；要看到上游新技能须先执行 `source update`（或对已被声明引用的源执行 `sync`）。
+- 任何技能未找到时，若未传 `--all`，错误末尾都会追加 `(hint: use --all to include hidden or internal skills)`，即使该技能并非隐藏或内部项。
+- 无参 `enable` / `disable` 不再进入交互 picker，解析阶段直接返回 `usage_error`（退出码 `2`）；交互式管理只能通过 TTY 下的 Skill Board 完成。
+- Human TTY 轨的错误输出只渲染 `✗  Error: <message>`，不重复打印 TOON `help[...]` 行；批处理语法与 Skill Board 引导的完整 `help` 断言在非 TTY TOON 输出中检查。
+- 本配方使用了 `push-upstream`，下一条功能前须运行 `"$H" reset --reseed`。

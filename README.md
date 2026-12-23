@@ -1,6 +1,6 @@
 # Skill Manager
 
-Project-scoped declarative skill manager for coding agents that load skills from `./.agents/skills/` (and optionally `~/.agents/skills/`).
+Project-scoped declarative skill manager for coding agents that load skills from `./.agents/skills/` (and optionally `~/.agents/skills/`). Distributed as a native Blood binary.
 
 **One source, many projects, slim globals.** Each skill lives once in a cached Source. Projects get symlinks (Links), not copies. Keep agent-global skills minimal; declare per project what you actually need.
 
@@ -12,22 +12,68 @@ Project Links live under `./.agents/skills/`; user-global Links under `~/.agents
 
 - **Declare and sync project skills** — write `.skill-manager.json`, run `skill-manager sync`
 - **Inspect source and link status** — `skill-manager list` (`linked` / `external` / `broken` / `unlinked`)
-- **Enable / disable** — bare `skill-manager` opens one board that does both on one screen; `enable` / `disable` still exist on their own — interactive picker (TTY, no args) or non-interactive batch `enable <repo> <name>...` / `disable <name>...`
+- **Unified Skill Board** — bare `skill-manager` in a TTY opens one screen for enabling, disabling, and same-name source switching; `--global` targets the global scope
+- **Batch enable / disable** — non-interactive `enable <repo> <name>...` / `disable <name>...`, atomic enable and lenient disable
 - **Manage source cache** — `skill-manager source list|add|remove|update|available-skills`
-- **Global skills** - `--global` flag applies any command to user-global skills (`~/.skill-manager.json`, `~/.agents/skills/`)
-- **Scripting / CI** — every command writes one compact JSON object when stdout is not a terminal (see [Output](#output)); no flag to remember
+- **Global skills** — `--global` applies to the bare command and to `sync` / `list` / `enable` / `disable` (`~/.skill-manager.json`, `~/.agents/skills/`)
+- **Agent-first output** — non-TTY stdout is pure TOON with precomputed summaries, minimal default fields, and executable help suggestions (see [Output](#output))
+- **Human tables on TTY** — sectioned rounded tables, colored status words, CJK-aware wrapping, and `NO_COLOR` support
 
 ## Install
 
-```bash
-uv tool install cnife-skill-manager
-# or: pipx install cnife-skill-manager
+Prebuilt binaries are published on [GitHub Releases](https://github.com/CNife/skill-manager/releases) for:
 
-# from source (dev):
-uv tool install .
-# or run in-place:
-uv run skill-manager
+| Platform | Asset |
+|----------|-------|
+| Linux `x86_64` | `skill-manager-linux-x86_64` |
+| Linux `arm64` | `skill-manager-linux-arm64` |
+| macOS `arm64` | `skill-manager-darwin-arm64` |
+
+Every release includes `SHA256SUMS.txt`.
+
+### Install script
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CNife/skill-manager/main/scripts/install.sh | bash
 ```
+
+The script detects the platform, downloads the matching binary and `SHA256SUMS.txt` from the latest release (or `SKILL_MANAGER_VERSION=vX.Y.Z`), verifies the checksum, and installs `skill-manager` into `~/.local/bin` (or `SKILL_MANAGER_INSTALL_DIR`).
+
+### GitHub Releases
+
+```bash
+TAG=vX.Y.Z
+ASSET=skill-manager-linux-x86_64
+BASE="https://github.com/CNife/skill-manager/releases/download/${TAG}"
+curl -fLO "${BASE}/${ASSET}"
+curl -fLO "${BASE}/SHA256SUMS.txt"
+sha256sum --ignore-missing -c SHA256SUMS.txt   # macOS: shasum -a 256 -c SHA256SUMS.txt
+install -m 755 "${ASSET}" ~/.local/bin/skill-manager
+skill-manager --version
+```
+
+### mise (github backend)
+
+```bash
+mise use -g github:CNife/skill-manager@latest
+```
+
+Pin a release with `github:CNife/skill-manager@vX.Y.Z`.
+
+### From source
+
+Requires `blood` v0.0.19 and `clang`:
+
+```bash
+git clone https://github.com/CNife/skill-manager.git
+cd skill-manager
+blood build --release -o dist/skill-manager
+install -m 755 dist/skill-manager ~/.local/bin/skill-manager
+```
+
+The version is generated from git tags into `src/version.blood` by `scripts/gen-version.sh`; set `SKILL_MANAGER_VERSION=x.y.z` to override it. `just release` runs generation and the release build.
+
+Runtime requirement: `git` 2.36 or newer (sparse-checkout cone mode).
 
 ## Configure
 
@@ -49,15 +95,72 @@ Create `./.skill-manager.json` in your project:
 ## Usage
 
 ```bash
-skill-manager                          # interactive TTY: the board — enable and disable on one screen
-skill-manager sync                     # clone/fetch sources, reconcile managed links
+skill-manager                          # TTY: Skill Board; non-TTY: Home View
+skill-manager --global                 # the same, for the global scope
+skill-manager sync                     # clone/update sources, reconcile managed links
 skill-manager list                     # show sources and skill status
-skill-manager enable                   # interactive TTY: filterable source → multi-select skills
-skill-manager enable <repo> <name>...  # non-interactive batch enable (path derived from cache)
-skill-manager enable --all ...         # include hidden/internal skills when resolving
-skill-manager disable                  # interactive TTY: multi-select enabled skills
-skill-manager disable <name>...        # non-interactive batch disable
+skill-manager list --fields name,link,repo,path,target,enabled_globally,global_conflict
+skill-manager enable <repo> <name>...  # batch enable (path derived from cache)
+skill-manager enable --all <name>...   # include hidden/internal skills when resolving
+skill-manager disable <name>...        # batch disable
+skill-manager doctor                   # read-only diagnostic report
+skill-manager source list              # registered sources and cache status
 ```
+
+## Command reference
+
+### Bare command — Skill Board (TTY) / Home View (non-TTY)
+
+- **TTY** (`stdin` and `stdout` are terminals): opens the interactive Skill Board for the active scope. `--global` opens the global board; `--all` includes hidden and internal skills.
+- **Non-TTY** (pipes, redirects, CI): prints the AXI Home View as TOON — `bin`, `description`, `scope`, `summary`, `skills`, optional `warnings`, and `help`. Supports `--fields` and `--full`; `--global` shows the global scope.
+- With no cached sources, the TTY board exits `1` with a TOON error naming `source add` / `enable`; the non-TTY Home View still exits `0` with a zero state.
+
+### `sync [--global]`
+
+Ensures every Source referenced by the active scope's declaration is cloned or updated, records HEAD in the global config, creates or updates managed Links, and prunes undeclared managed Links. External symlinks and real directories or files are left untouched. Idempotent.
+
+### `list [--global] [--fields a,b] [--full]`
+
+Lists declared skills with link status (`linked`, `broken`, `external`, `unlinked`) and cached source status, plus a `summary` and cross-scope marks (`⊕` benign overlap, `⚠` conflict). Default fields: `name,link,repo,path`; extra fields: `target,enabled_globally,global_conflict`. `--full` disables truncation of warnings.
+
+### `enable [--global] [--all] <owner/repo> <name>...` / `enable [--global] [--all] <name>...`
+
+Non-interactive batch enable; there is no interactive prompt.
+
+- With `<owner/repo>`, resolves each name in that source, clones a missing source into the cache (registering it in global config) but never pulls an existing cached source.
+- Without a repo, resolves names across cached sources only; ambiguous names fail the batch.
+- Atomic: every name is validated first; any missing, ambiguous, or cross-scope conflicting name rejects the whole batch with exit `1`. Already-enabled names are idempotent no-ops. The batch syncs once.
+- No arguments is a usage error (exit `2`) with a migration hint to batch syntax or the TTY board.
+
+### `disable [--global] <name>...`
+
+Non-interactive batch disable; there is no interactive prompt. Removes declarations and managed Links. Lenient: names that are not enabled are idempotent no-ops. No arguments is a usage error (exit `2`).
+
+### `doctor [--full]`
+
+Read-only diagnostic report over project and global declarations, global config, cache, links, and cross-scope conflicts. Always exits `0` when the report is produced; inspect `summary` / `problems` or the human report for findings. `--global` is rejected (exit `2`). `--full` disables 500-character truncation on problem messages and is suggested by a `help` entry when truncated.
+
+### `source`
+
+```bash
+skill-manager source list [--fields repo,commit,url,cached]
+skill-manager source add <owner/repo>
+skill-manager source remove <owner/repo>
+skill-manager source update [owner/repo]
+skill-manager source available-skills [owner/repo] [--all] [--fields name,repo,path,description] [--full]
+```
+
+- `source list` is read-only: registered repos, recorded commits, cache status (`cached` / `missing`), and optional `url`. Default fields: `repo,commit,cached`.
+- `source add` clones and registers a source; adding an existing source is an idempotent no-op reporting `already_exists`.
+- `source remove` deletes the cache and registration; it does not edit declarations, and warns when project or global declarations still reference the source.
+- `source update` updates one source or all registered sources and re-derives the sparse slice.
+- `source available-skills` scans cached checkouts; default fields `name,repo,path`, optional `description`; `--all` includes hidden and internal skills. `--global` is rejected (exit `2`).
+
+### Version
+
+`-v`, `-V`, and `--version` are a fast path evaluated before any disk or config I/O; they print `skill-manager <version>` and exit `0`.
+
+## Human output (TTY)
 
 On a terminal, `skill-manager list` is a sectioned, column-aligned table:
 
@@ -78,17 +181,16 @@ Skills
 ╰─────────┴────────┴────────┴───────────┴────────────────╯
 ```
 
-- `name` is the bare skill name; `status` is one actionable word per row: `linked` = normal, `unlinked` / `broken` = fixable with `skill-manager sync`, `external` = the link points elsewhere and is left alone
-- `global` carries a cross-scope mark: `⊕` = also enabled globally from the *same* source, `⚠` = enabled globally from a *different* source (a conflict to resolve). Whichever mark appears is explained by the legend under the table
-- `repo` and `path` sit on the right: the low-value long fields never push the important ones off screen, and a narrow terminal folds a long `path` rather than clipping it
-- Status words are colored by meaning (`linked` green, `broken` red, `external` / `unlinked` yellow); `NO_COLOR` keeps the table structure and drops the color
-- Long operations show one in-place progress line that leaves no residue; each operation ends as exactly one result line (`✓ repo action commit`, `✓ skill linked target`) — in `sync` / `source update` those lines stream top to bottom as each operation finishes, under one bottom-line counter (`[2/7] pulling owner/repo...`), instead of being reprinted as a block at the end
-- Paths in `enable` / `disable` / `sync` output are shown relative to the current directory when possible (`.agents/skills/read`), else `~`-abbreviated (`~/.skill-manager.json`), else absolute
-- `doctor` groups problems into one section per code, busiest code first, and states a fix once per section when every problem in it shares one; when fixes differ, each row keeps its own `fix` column
+- `status` is one actionable word per row: `linked` = normal, `unlinked` / `broken` = fixable with `skill-manager sync`, `external` = the link points elsewhere and is left alone.
+- `global` carries a cross-scope mark: `⊕` = also enabled globally from the *same* source, `⚠` = enabled globally from a *different* source (a conflict to resolve). The table legend explains whichever mark appears.
+- `repo` and `path` sit on the right; a narrow terminal folds a long `path` rather than clipping it. Long paths display relative to the current directory when possible, else `~`-abbreviated, else absolute.
+- Status words are colored by meaning (`linked` / `cached` green, `broken` / `⚠` red, `external` / `unlinked` / `missing` yellow); `NO_COLOR` keeps the table structure and drops the color.
+- Long operations show one in-place progress line on **stderr** (`[2/7] pulling owner/repo...`), cleared when the operation finishes; each completed operation emits one result line on **stdout** (`✓ repo action commit`, `✓ skill linked target`) as it finishes.
+- `doctor` groups problems into one section per code, busiest code first, and states a fix once per section when every problem in it shares one; when fixes differ, each row keeps its own `fix` column. Errors print `✗  Error: …` on stderr.
 
-### Skill board
+## Skill Board
 
-`skill-manager` with no command opens the board: the one-screen way to change what a scope declares. It lists every available skill, grouped by source, with what is already declared checked. Space toggles, ↑/↓ move, type filters, Enter applies, Esc cancels.
+`skill-manager` with no command in a terminal opens the board: the single interactive way to change what a scope declares. It lists every available skill, grouped by source, with what is already declared checked.
 
 ```
 ? Skills (project scope) unsaved +1 −1 (type · ↑↓ · space · enter=apply · Esc/Ctrl-C)
@@ -104,30 +206,123 @@ Skills
    ● legacy  ·  gone/removed
 ```
 
-- **Checkboxes are the wanted state.** Newly checked rows are enabled, unchecked rows are disabled, and pressing Enter with nothing changed writes nothing. `unsaved +N −M` in the prompt is the only change preview.
-- **A name appears once.** Checking a same-name row from another source unchecks the old one in the same keystroke: that is how you move a skill between sources.
+Keys:
+
+| Key | Action |
+|-----|--------|
+| Type letters | Live, case-insensitive filter over rows |
+| `↑` / `↓`, `Ctrl-P` / `Ctrl-N` | Move selection across rows (headers skipped) |
+| `Space` | Toggle the pointed row; checking a same-name row from another source unchecks the old one |
+| `Enter` | Apply all changes atomically and exit |
+| `Esc` | Clear a non-empty filter; with an empty filter, cancel and exit `1` without writing |
+| `Ctrl-C` | Cancel immediately and exit `1` without writing |
+| Backspace | Edit the filter |
+
+- **Checkboxes are the wanted state.** Newly checked rows are enabled, unchecked rows are disabled, and pressing Enter with nothing changed writes nothing. `unsaved +N −M` in the prompt is the change preview.
+- **A name appears once.** Checking a same-name row from another source unchecks the old one in the same keystroke: that is how a skill moves between sources.
 - **Rows are grouped by source**, with declared skills the cache can no longer serve in a trailing `declared · not in cache` group — unchecking them removes the stale declaration.
-- **Two cross-scope marks**: `⊕` = also declared in the *other* scope from the *same* source (benign), `⚠` = declared in the other scope from a *different* source (a conflict); the detail line names the scope (`also enabled globally …` on a project board, `also enabled in this project …` on a global one). Link state is spelled out (`link broken`, `not linked`, `link outside this manager`) because the board can show it but `sync` is what fixes it.
+- **Two cross-scope marks**: `⊕` = also declared in the *other* scope from the *same* source (benign), `⚠` = declared in the other scope from a *different* source (a conflict); the detail line names the scope and explains the mark. Link state is spelled out (`link broken`, `not linked`, `link outside this manager`) because the board shows it but `sync` is what fixes it.
 - **The commit is atomic**: a name checked twice, or a new enable that collides across scopes, rejects the whole batch before anything is written — the message names the `disable` / `--global disable` call that resolves it. Declaration edits land in one file write, then new sources are cloned (never pulled) and links created.
-- **Terminal only**: with stdout piped the board exits 1 with a JSON error; scripts keep using `enable <repo> <name>...` / `disable <name>...`.
-- Hidden and internal skills are not listed by default (same rule as `enable`); a declared one still shows up so it can be turned off, and `--all` widens the listing exactly like it does for `enable`.
+- **Terminal only**: the board needs a TTY and at least one cached source. Non-TTY bare invocation returns the Home View instead; scripts use `enable <repo> <name>...` / `disable <name>...`.
+- Hidden and internal skills are not listed by default (same rule as `enable`); a declared one still shows up so it can be turned off, and `--all` widens the listing.
+- `--global` opens the same board aimed at the global declaration.
 
-### Batch enable / disable
+## Output
 
-`enable` and `disable` accept multiple skills in one invocation:
+Output has two tracks, and **stdout alone** decides which one runs — is it a terminal or not? There is no output-format flag.
 
-```bash
-skill-manager enable tw93/Waza read write kami   # enable several skills from one repo
-skill-manager disable read write                 # disable several skills
+### TTY: Human track
+
+Rounded, column-aligned tables with colored status words, CJK-aware wrapping, and a legend for cross-scope marks. Progress and diagnostics go to stderr; result lines go to stdout. `NO_COLOR` disables color while keeping structure.
+
+### Non-TTY: AXI pure TOON track
+
+Stdout receives one TOON document (Token-Oriented Object Notation) with no color and no progress lines; progress and diagnostics stay on stderr.
+
+- **Minimal default fields**: `list` / Home View default to `name,link,repo,path`; `source list` to `repo,commit,cached`; `source available-skills` to `name,repo,path`. Use `--fields a,b` to expand (`target`, `enabled_globally`, `global_conflict`, `url`, `description`).
+- **Precomputed `summary`**: every list/report includes counts so callers do not recount rows.
+- **Content truncation**: long warnings, doctor messages, and skill descriptions truncate at 500 characters with `... (truncated, N chars total)`. Pass `--full` to disable truncation; the emitted `help` suggests the exact `--full` command when truncation occurs.
+- **Definitive empty states**: zero declarations, sources, or available skills return an explicit zero state plus next-step `help`, with exit code `0`.
+- **Executable `help`**: suggestions carry `--global` automatically and use placeholders (`<owner/repo>`, `<name>`) where values are dynamic.
+- **Structured errors**: errors are TOON on stdout with `error`, `code`, and optional `help`; unknown flags and invalid values fail with exit `2` before any external command runs. Exit codes: `0` success or idempotent no-op, `1` business error, `2` usage or argument error.
+
+Home View (`skill-manager` with stdout piped):
+
+```toon
+bin: skill-manager
+description: Project-scoped declarative skill manager for coding agents
+scope: project
+summary: "2 skills (linked 2, broken 0, external 0, unlinked 0), 1 of 1 sources cached"
+skills[2]{name,link,repo,path}:
+  read,linked,tw93/Waza,skills/read
+  kami,linked,tw93/Kami,.
+help[2]: skill-manager doctor,skill-manager enable <owner/repo> <name>
 ```
 
-- **enable is atomic**: every name is validated first; if any is missing or ambiguous, nothing is applied and all problems are reported at once (exit 1). Already-enabled names are idempotent no-ops. The whole batch syncs once.
-- **disable is lenient**: disabling a name that is not enabled is a no-op, never an error.
-- **Interactive picker** (TTY only): type to filter, ↑/↓ move, space toggle, Enter confirm, Esc clears filter then cancels, Ctrl-C cancels. `enable` is two steps (source, then skills; already-enabled rows are locked). `disable` is one multi-select over current declarations. Non-TTY interactive attempts error with exit 1.
+`list` with expanded fields:
 
-### Global skills
+```bash
+skill-manager list --fields name,link,repo,path,target,enabled_globally,global_conflict
+```
 
-Add `--global` to a bare `skill-manager` or to any of `sync` / `list` / `enable` / `disable` to target user-global skills instead of the project. The user's home is treated as a project: declarations live in `~/.skill-manager.json` and links land in `~/.agents/skills/`. Sources and the cache are shared across scopes.
+```toon
+scope: project
+summary: "2 skills (linked 2, broken 0, external 0, unlinked 0), 1 source cached"
+skills[2]{name,link,repo,path,target,enabled_globally,global_conflict}:
+  read,linked,tw93/Waza,skills/read,/home/me/.cache/skill-manager/repos/tw93/Waza/skills/read,false,false
+  kami,linked,tw93/Kami,.,/home/me/.cache/skill-manager/repos/tw93/Kami,true,false
+help[2]: skill-manager doctor,skill-manager enable <owner/repo> <name>
+```
+
+Available skills, including `description` with `--full`:
+
+```bash
+skill-manager source available-skills tw93/Waza --fields name,repo,path,description
+skill-manager source available-skills tw93/Waza --fields name,repo,path,description --full
+```
+
+```toon
+summary: 1 available skill in tw93/Waza
+skills[1]{name,repo,path,description}:
+  read,tw93/Waza,skills/read,Read and summarize documents ... (truncated, 812 chars total)
+help[3]: "Run `skill-manager source available-skills tw93/Waza --fields name,repo,path,description --full` to see full descriptions",skill-manager enable <owner/repo> <name>,skill-manager source available-skills tw93/Waza --all
+```
+
+With `--full`, the `description` is complete and the truncation `help` entry disappears.
+
+Zero state:
+
+```toon
+scope: project
+summary: "0 skills (linked 0, broken 0, external 0, unlinked 0), 0 sources cached"
+skills: 0 skills declared in .skill-manager.json
+help[2]: skill-manager source available-skills,skill-manager enable <owner/repo> <name>
+```
+
+Usage error (`skill-manager wat`, exit `2`):
+
+```toon
+error: unknown command `wat`
+code: usage_error
+help[2]: "Valid commands: sync, list, enable, disable, doctor, source",Run `skill-manager --help` for usage and examples
+```
+
+Every command and subcommand supports focused `--help` / `-h` (usage, flags with defaults, allowed values, and examples). `-v`, `-V`, and `--version` print the version and exit `0` with no disk or config I/O.
+
+Version fast path (no disk or config I/O):
+
+```bash
+$ skill-manager -v
+skill-manager 0.13.0
+$ skill-manager -V
+skill-manager 0.13.0
+$ skill-manager --version
+skill-manager 0.13.0
+```
+
+## Global skills
+
+Add `--global` to a bare `skill-manager` or to `sync` / `list` / `enable` / `disable` to target user-global skills instead of the project. The user's home is treated as a project: declarations live in `~/.skill-manager.json` and links land in `~/.agents/skills/`. Sources and the cache are shared across scopes.
 
 ```bash
 skill-manager --global sync                  # link globally-declared skills into ~/.agents/skills/
@@ -135,12 +330,12 @@ skill-manager --global list                  # show global skills status
 skill-manager --global                       # the same board, aimed at the global declaration
 skill-manager --global enable <repo> <name>...  # declare globally + sync (batch)
 skill-manager --global disable <name>...        # remove global declarations + links (batch)
-skill-manager --global list | jq '.data.skills'   # JSON when stdout is piped
+skill-manager --global list --fields name,link,repo,path,target
 ```
 
 Running `skill-manager` from `~` without `--global` targets `~/.skill-manager.json` too (home *is* the global project) — intentional, not a collision.
 
-### Project vs. global scope
+## Project vs. global scope
 
 The two scopes answer different questions. The project declaration
 (`./.skill-manager.json`, committed with the repo) is **team-shared**: it says
@@ -150,16 +345,16 @@ skills you want everywhere, independent of any project.
 
 Declaring the same skill in both scopes is a supported scenario when both come
 from the same source — the project enables it for collaborators, you enable it
-globally for yourself. `list` marks such benign overlap with `⊕`; enabling the
-same name from *different* sources across scopes is a hard error with a
-resolution hint. The source cache is shared: a source is cloned once and both
-scopes link against it.
+globally for yourself. `list` and the Skill Board mark such benign overlap with
+`⊕`; enabling the same name from *different* sources across scopes is a hard
+error with a resolution hint. The source cache is shared: a source is cloned
+once and both scopes link against it.
 
 Only `sync` and `source update` ever update already-cached sources. `enable`
 and `source add` may clone a missing source (registering it in the global
 config) but never pull — a cached clone is used as-is, however stale.
 
-### Source repository management
+## Source repository management
 
 ```bash
 skill-manager source list                    # list registered sources and HEAD status
@@ -204,49 +399,28 @@ Layouts like `skills/.curated/...` therefore need `--all` to appear in discovery
 
 The cache materializes every directory holding a `SKILL.md`, so this scanner sees exactly the skills a full clone would.
 
-## Output
-
-Output has two tracks, and **stdout alone** decides which one runs — is it a terminal or not?
-
-- **Human output** (stdout is a TTY): Rich rendering. Structured data becomes sectioned, box-drawn tables; progress, empty states and errors stay a plain line stream that never pretends to be a table. Errors are `✗  Error: …` on stderr.
-- **JSON output** (pipe, redirect, CI): one compact JSON object on stdout, no color, no progress lines.
-
-```bash
-skill-manager list | jq '.data.skills[].name'   # JSON: no flag to remember
-skill-manager doctor > report.json              # JSON here too
-```
-
-Success is `{"ok":true,"data":…}`; failure is
-`{"ok":false,"error":{"code","message"}}` (exit `0` / `1` / `2` for success /
-business error / usage error). Separators are tight (`,` and `:` carry no
-space), so a reader pays no tokens for decoration. A usage error on a pipe is
-the same JSON envelope rather than click's ASCII help, so one parser reads
-every failure. Field shapes are unchanged, so existing paths like
-`jq '.data.problems[].code'` keep working. `--help` / `--version` /
-`--show-completion` are CLI metadata: they stay click-native on both tracks.
-
-In **project** scope, `list` and `enable` JSON include a per-skill boolean
-`enabled_globally` (matched by skill **name** against `~/.skill-manager.json`).
-It is omitted under `--global`. If the global declaration exists but cannot be
-read, the command still succeeds, values are `false`, and a top-level
-`warnings: [{code: "global_config_error", message}]` is added. Human `list`
-shows the same overlap in the `global` column (`⊕` same source, `⚠` different
-source); interactive enable uses `✓` (project-locked) and `⊕` (global) glyphs
-without blocking selection.
-
 ## Paths (XDG)
 
 | What | Path |
 |------|------|
 | Global config | `$XDG_CONFIG_HOME/skill-manager/config.json` (default `~/.config/skill-manager/config.json`) |
 | Source cache | `$XDG_CACHE_HOME/skill-manager/repos/` (default `~/.cache/skill-manager/repos/`) |
+| Project skills declaration | `./.skill-manager.json` |
 | Project skills | `./.agents/skills/` |
 | Global skills declaration | `~/.skill-manager.json` |
 | Global skills | `~/.agents/skills/` |
 
-A Source cache is a sparse slice of its repo — an ordinary git worktree you can
-run git in, but with only the skill directories materialized (see [Source
-repository management](#source-repository-management)).
+A Source cache is a sparse slice of its repo — an ordinary git worktree you can run git in, but with only the skill directories materialized (see [Source repository management](#source-repository-management)).
+
+## Development
+
+```bash
+just check     # blood check --all-errors, blood lint, blood test
+just build     # generate version and build dist/skill-manager
+just release   # generate version and build release binary
+```
+
+Blood integration tests live in `src/*_tests.blood`; the black-box verification harness lives in `.agents/skills/verify-skill-manager/`.
 
 ## Roadmap
 
@@ -256,8 +430,8 @@ The **What** — actionable tickets — lives in the [issue tracker](https://git
 
 skill-manager has two users, and every surface must serve both:
 
-- **Humans** — an interactive CLI, and a project config (`.skill-manager.json`) simple enough to read and edit by hand.
-- **Agents** — batch-friendly flags and machine-readable output for scripts, CI, and AFK coding agents.
+- **Humans** — the interactive Skill Board, human tables, and a project config (`.skill-manager.json`) simple enough to read and edit by hand.
+- **Agents** — prompt-free batch commands and pure TOON output with summaries, zero states, and executable help.
 
 ### Any source
 
