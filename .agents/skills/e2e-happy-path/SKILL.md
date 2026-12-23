@@ -13,7 +13,7 @@ The split is fixed: a bash **script** runs the deterministic flow (isolate, decl
 ## Preconditions
 
 - Run from the **skill-manager repo root** (cwd = repo root). The script path below is relative to it.
-- `skill-manager` is installed and on PATH.
+- `just build` produced `dist/skill-manager`, or `skill-manager` is installed and on PATH. The script prefers `SKILL_MANAGER_BIN` when set, then `<repo_root>/dist/skill-manager`, then `skill-manager` on PATH.
 - GitHub is reachable for anonymous HTTPS clone (the fixture repo is public).
 
 ## Steps
@@ -55,7 +55,7 @@ Let `REPO=CNife/skill-manager-e2e-fixture` and `CACHE=$xdg_cache_home/skill-mana
 2. **SKILL.md readable**: reading `SKILL.md` through that symlink, its first line is `---`.
 3. **Ledger HEAD consistent**: in `$xdg_config_home/skill-manager/config.json`, `sources["CNife/skill-manager-e2e-fixture"].commit` equals `git -C "$CACHE" rev-parse HEAD` (compare the two live values).
 4. **Clone happened**: `$CACHE/.git` exists.
-5. **sync output**: script stdout (captured, so not a TTY) carries sync's JSON envelope — `{"ok":true,...}` with `"repo":"CNife/skill-manager-e2e-fixture"` / `"action":"cloned"` under `data.sources`, and `"name":"e2e-fixture"` / `"action":"created"` under `data.links`.
+5. **sync output**: script stdout (captured, so not a TTY) carries sync's AXI TOON output — it contains `scope: project`, a `summary:` line, a `sources[1]{repo,commit,action}:` row with `CNife/skill-manager-e2e-fixture` and `cloned`, and a `links[1]{name,action,target}:` row with `e2e-fixture` and `created`.
 
 **Completion criterion**: every one of the five points has been asserted and carries a pass/fail plus evidence.
 

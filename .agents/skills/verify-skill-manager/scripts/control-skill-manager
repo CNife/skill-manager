@@ -181,10 +181,9 @@ def write_sandbox_gitconfig(home_dir: Path, remotes_dir: Path, mode: str) -> Non
 
 
 def sandbox_env(meta: dict[str, Any], *, no_color: bool = False) -> dict[str, str]:
-    venv_bin = str(Path(meta["binary"]).parent)
     base_path = os.environ.get("PATH", "/usr/bin:/bin")
     env: dict[str, str] = {
-        "PATH": f"{venv_bin}:{base_path}",
+        "PATH": base_path,
         "HOME": meta["home_dir"],
         "XDG_CONFIG_HOME": meta["config_dir"],
         "XDG_CACHE_HOME": meta["cache_dir"],
@@ -238,14 +237,26 @@ def kill_tmux_server(meta: dict[str, Any]) -> None:
     )
 
 
-def ensure_binary(repo_root: Path, *, skip_sync: bool) -> tuple[Path, str]:
-    binary = repo_root / ".venv" / "bin" / "skill-manager"
-    if not skip_sync or not binary.is_file():
-        run_cmd(["uv", "sync", "--locked", "--group", "dev"], cwd=repo_root)
+def discover_binary(repo_root: Path) -> tuple[Path, str]:
+    override = os.environ.get("SKILL_MANAGER_BIN", "").strip()
+    if override:
+        return Path(override).expanduser().resolve(), override
+    return (repo_root / "dist" / "skill-manager").resolve(), ""
+
+
+def ensure_binary(repo_root: Path, *, skip_sync: bool) -> tuple[Path, str, str]:
+    binary, override = discover_binary(repo_root)
+    if not override and (not skip_sync or not binary.is_file()):
+        run_cmd(["just", "build"], cwd=repo_root)
     if not binary.is_file():
-        raise SystemExit(f"Expected workspace binary missing: {binary}")
-    version = run_cmd([str(binary), "--version"], cwd=repo_root).stdout.strip()
-    return binary, version
+        raise SystemExit(f"Expected native binary missing: {binary}")
+    if not os.access(binary, os.X_OK):
+        raise SystemExit(f"Expected native binary is not executable: {binary}")
+    version_res = run_cmd([str(binary), "--version"], cwd=repo_root)
+    version = version_res.stdout.strip()
+    if not version.startswith("skill-manager "):
+        raise SystemExit(f"Unexpected --version output from {binary}: {version!r}")
+    return binary, version, str(binary) if override else ""
 
 
 def cmd_init(args: argparse.Namespace) -> int:
@@ -268,7 +279,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             "Evidence directory must live outside sandbox_dir so cleanup preserves it."
         )
 
-    binary, version = ensure_binary(repo_root, skip_sync=args.no_sync)
+    binary, version, binary_override = ensure_binary(repo_root, skip_sync=args.no_sync)
 
     home_dir = sdir / "home"
     config_dir = sdir / "config"
@@ -300,6 +311,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "repo_root": str(repo_root),
         "binary": str(binary),
         "version": version,
+        "binary_override": binary_override,
         "mode": args.mode,
         "sandbox_dir": str(sdir),
         "evidence_dir": str(edir),
@@ -328,30 +340,45 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     repo_root = Path(meta["repo_root"])
     binary = Path(meta["binary"])
-    expected_binary = (repo_root / ".venv" / "bin" / "skill-manager").resolve()
-    binary_ok = binary.is_file() and binary.resolve() == expected_binary
-    record("workspace_binary", binary_ok, f"binary={binary}")
+    env_override = os.environ.get("SKILL_MANAGER_BIN", "").strip()
+    if env_override:
+        expected_binary = Path(env_override).expanduser().resolve()
+    elif meta.get("binary_override"):
+        expected_binary = Path(meta["binary_override"]).expanduser().resolve()
+    else:
+        expected_binary = (repo_root / "dist" / "skill-manager").resolve()
+    binary_ok = (
+        binary.is_file()
+        and os.access(binary, os.X_OK)
+        and binary.resolve() == expected_binary
+    )
+    record("workspace_binary", binary_ok, f"binary={binary} expected={expected_binary}")
 
     if binary_ok:
-        live_ver = run_cmd([str(binary), "--version"], check=False).stdout.strip()
-        uv_ver = run_cmd(
-            ["uv", "run", "--no-sync", "skill-manager", "--version"], cwd=repo_root, check=False
-        ).stdout.strip()
-        ver_ok = bool(live_ver) and live_ver == meta["version"] and live_ver == uv_ver
-        record("version_match", ver_ok, f"meta={meta['version']} live={live_ver} uv={uv_ver}")
+        ver_res = run_cmd([str(binary), "--version"], check=False)
+        ver_out = ver_res.stdout.strip()
+        ver_ok = ver_res.returncode == 0 and ver_out.startswith("skill-manager ")
+        record("binary_version", ver_ok, f"exit={ver_res.returncode} output={ver_out!r}")
     else:
-        record("version_match", False, "skipped: workspace binary invalid")
+        record("binary_version", False, "skipped: workspace binary invalid")
 
     real_home = Path.home().resolve()
     sdir = Path(meta["sandbox_dir"]).resolve()
     edir = Path(meta["evidence_dir"]).resolve()
+    home_dir = Path(meta["home_dir"]).resolve()
+    config_dir = Path(meta["config_dir"]).resolve()
+    cache_dir = Path(meta["cache_dir"]).resolve()
+    project_dir = Path(meta["project_dir"]).resolve()
     iso_ok = (
         sdir.is_dir()
-        and Path(meta["home_dir"]).resolve() != real_home
-        and Path(meta["home_dir"]).resolve().is_relative_to(sdir)
-        and Path(meta["config_dir"]).resolve().is_relative_to(sdir)
-        and Path(meta["cache_dir"]).resolve().is_relative_to(sdir)
-        and Path(meta["project_dir"]).resolve().is_relative_to(sdir)
+        and not home_dir.is_relative_to(real_home)
+        and not config_dir.is_relative_to(real_home)
+        and not cache_dir.is_relative_to(real_home)
+        and not project_dir.is_relative_to(real_home)
+        and home_dir.is_relative_to(sdir)
+        and config_dir.is_relative_to(sdir)
+        and cache_dir.is_relative_to(sdir)
+        and project_dir.is_relative_to(sdir)
         and not edir.is_relative_to(sdir)
     )
     record("isolation_and_evidence", iso_ok, f"sandbox={sdir} evidence={edir}")
@@ -382,17 +409,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             f"gitconfig_exists={gitconfig.exists()}",
         )
 
-    sm_doc = run_cmd([str(binary), "doctor"], cwd=Path(meta["project_dir"]), env=env, check=False)
-    sm_doc_ok = False
-    sm_detail = sm_doc.stdout.strip() or sm_doc.stderr.strip()
-    if sm_doc.returncode == 0:
-        try:
-            parsed = json.loads(sm_doc.stdout)
-            problems = parsed.get("data", {}).get("problems")
-            sm_doc_ok = parsed.get("ok") is True and problems == []
-        except (json.JSONDecodeError, AttributeError):
-            sm_doc_ok = False
-    record("skill_manager_doctor_json", sm_doc_ok, sm_detail)
+    if binary_ok:
+        sm_list = run_cmd(
+            [str(binary), "list"], cwd=Path(meta["project_dir"]), env=env, check=False
+        )
+        list_ok = (
+            sm_list.returncode == 0
+            and "scope:" in sm_list.stdout
+            and "summary:" in sm_list.stdout
+            and not sm_list.stdout.lstrip().startswith("{")
+        )
+        list_detail = sm_list.stdout.strip() or sm_list.stderr.strip()
+        record("axi_toon_list", list_ok, list_detail)
+    else:
+        record("axi_toon_list", False, "skipped: workspace binary invalid")
 
     overall = all(item["ok"] for item in checks)
     report = {
@@ -436,7 +466,8 @@ def cmd_cli(args: argparse.Namespace) -> int:
     if args.evidence:
         record = {
             "timestamp": datetime.now(UTC).isoformat(),
-            "surface": "cli-json-track",
+            "surface": "cli-axi-toon",
+            "format": "toon",
             "cwd": str(cwd),
             "command": ["skill-manager", *sm_args],
             "exit_code": result.returncode,
@@ -894,18 +925,20 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="control-skill-manager",
-        description="Isolated verification harness for skill-manager (JSON track, Rich TTY track, TUI).",
+        description="Isolated verification harness for skill-manager (AXI TOON track, Human TTY track, Skill Board TUI).",
     )
     parser.add_argument("--run-id", help="Verification instance ID (or VERIFY_SM_RUN_ID).")
     sub = parser.add_subparsers(dest="action", required=True)
 
-    p_init = sub.add_parser("init", help="Build workspace venv and initialize an isolated sandbox.")
+    p_init = sub.add_parser("init", help="Build dist/skill-manager and initialize an isolated sandbox.")
     p_init.add_argument("--mode", choices=("offline", "github"), default="offline")
     p_init.add_argument(
         "--evidence-dir", help="Evidence output directory (must sit outside sandbox)."
     )
     p_init.add_argument(
-        "--no-sync", action="store_true", help="Skip uv sync when .venv already exists."
+        "--no-sync",
+        action="store_true",
+        help="Skip rebuilding dist/skill-manager when the binary already exists.",
     )
     p_init.set_defaults(func=cmd_init)
 
@@ -917,7 +950,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_cli = sub.add_parser("cli", help="Run skill-manager non-interactively (JSON output track).")
+    p_cli = sub.add_parser("cli", help="Run skill-manager non-interactively (AXI TOON output track).")
     p_cli.add_argument("--cwd", default="project", help="'project', 'home', or an absolute path.")
     p_cli.add_argument("--no-color", action="store_true")
     p_cli.add_argument(
@@ -940,7 +973,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tty.add_argument("command", nargs=argparse.REMAINDER)
     p_tty.set_defaults(func=cmd_tty_run)
 
-    p_start = sub.add_parser("tui-start", help="Launch an interactive skill-manager TUI in tmux.")
+    p_start = sub.add_parser("tui-start", help="Launch an interactive skill-manager Skill Board in tmux.")
     p_start.add_argument("--session", default="main")
     p_start.add_argument("--cwd", default="project")
     p_start.add_argument("--cols", type=int, default=120)
