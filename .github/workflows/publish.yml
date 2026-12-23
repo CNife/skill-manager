@@ -34,6 +34,9 @@ jobs:
           tar -xzf "${DL}/${ASSET}" -C "$HOME/.local/blood"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
+      - name: Fetch Blood packages
+        run: blood pkg fetch
+
       - name: Check
         run: just check
 
@@ -99,6 +102,9 @@ jobs:
           fi
           tar -xzf "${DL}/${ASSET}" -C "$HOME/.local/blood"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Fetch Blood packages
+        run: blood pkg fetch
 
       - name: Build release binary
         run: |
