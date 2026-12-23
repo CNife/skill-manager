@@ -1,14 +1,22 @@
 default:
     @just --list
 
-lint:
-    uv run ruff check .
-    uv run ruff format --check .
+version:
+    bash scripts/gen-version.sh
 
-format:
-    uv run ruff format .
+lint:
+    blood check --all-errors
+    @out="$(blood lint 2>&1)"; printf '%s\n' "$out" | grep 'warning lint' && exit 1 || true
 
 test:
-    uv run pytest
+    blood test
+
+build:
+    mkdir -p dist
+    blood build -o dist/skill-manager
+
+release:
+    mkdir -p dist
+    blood build --release -o dist/skill-manager
 
 check: lint test

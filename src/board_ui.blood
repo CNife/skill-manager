@@ -1,0 +1,608 @@
+namespace skill_manager.board_ui
+
+pub struct BoardCancelled {}
+
+pub fn board_section_title(group: skill_manager.board.BoardGroup) -> str {
+    let n: u64 = group.rows.len()
+    let repo: Option<str> = group.repo.clone()
+    if repo is .Some(name) {
+        return "── ${name} (${n}) ──"
+    }
+    "── declared · not in cache (${n}) ──"
+}
+
+pub fn board_row_title(row: skill_manager.board.BoardRow) -> str {
+    let mark: str = if row.global_conflict {
+        "⚠ "
+    } else if row.enabled_globally {
+        "⊕ "
+    } else {
+        ""
+    }
+    let title: str = "${mark}${row.name}"
+    if !row.available {
+        return "${title}  ·  ${row.repo}"
+    }
+    if row.declared {
+        if row.link == "broken" {
+            return "${title}  ·  link broken"
+        }
+        if row.link == "unlinked" {
+            return "${title}  ·  not linked"
+        }
+        if row.link == "external" {
+            return "${title}  ·  link outside this manager"
+        }
+    }
+    title
+}
+
+pub fn board_row_description(row: skill_manager.board.BoardRow) -> str {
+    let parts: Vec<str> = []
+    if !row.available {
+        parts.push("declared from ${row.repo}:${row.path} — not in cache")
+    } else {
+        parts.push(row.path.clone())
+    }
+    if row.global_conflict {
+        if row.other_scope_label == "project" {
+            parts.push("enabled in this project from a different source")
+        } else {
+            parts.push("enabled globally from a different source")
+        }
+    } else if row.enabled_globally {
+        if row.other_scope_label == "project" {
+            parts.push("also enabled in this project (same source)")
+        } else {
+            parts.push("also enabled globally (same source)")
+        }
+    }
+    if !row.description.is_empty() {
+        parts.push(row.description.clone())
+    }
+    std.text.join(parts, "  ·  ")
+}
+
+pub fn clean_description(text: str) -> str {
+    let out: str = std.text.with_capacity(text.len())
+    let have: bool = false
+    let pending_space: bool = false
+    let i: u64 = 0
+    let n: u64 = text.len()
+    while i < n {
+        let start: u64 = i
+        let d: std.text.Decoded = std.text.decode_char(text, i)
+        let c: std.text.Char = d.c
+        let clen: u64 = d.len
+        i += clen
+        if c == 27 {
+            if i < n && text.byte(i) == '[' {
+                let k: u64 = i + 1u64
+                while k < n {
+                    let b: u8 = text.byte(k)
+                    if (b >= '0' && b <= '9') || b == ';' {
+                        k += 1u64
+                    } else {
+                        break
+                    }
+                }
+                if k < n {
+                    let b: u8 = text.byte(k)
+                    if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') {
+                        i = k + 1u64
+                        continue
+                    }
+                }
+            }
+            continue
+        }
+        if c <= 0x08 || c == 0x0b || c == 0x0c || (c >= 0x0e && c <= 0x1f) || c == 0x7f {
+            continue
+        }
+        if std.text.is_whitespace(c) {
+            if have && !pending_space {
+                pending_space = true
+            }
+            continue
+        }
+        if pending_space && have {
+            out.push(" ")
+        }
+        pending_space = false
+        out.push(text[start..i])
+        have = true
+    }
+    out
+}
+
+pub fn display_width(text: str) -> u64 {
+    let total: u64 = 0
+    let i: u64 = 0
+    let n: u64 = text.len()
+    while i < n {
+        let d: std.text.Decoded = std.text.decode_char(text, i)
+        total += std.text.char_width(d.c)
+        i += d.len
+    }
+    total
+}
+
+pub fn truncate_description(text: str, available_cols: u64) -> str {
+    if available_cols < 2u64 {
+        return ""
+    }
+    let cleaned = clean_description(text)
+    if display_width(cleaned) <= available_cols {
+        return cleaned
+    }
+    let budget: u64 = available_cols - 1u64
+    if budget < 1u64 {
+        return ""
+    }
+    let out: str = std.text.with_capacity(cleaned.len())
+    let used: u64 = 0
+    let i: u64 = 0
+    let n: u64 = cleaned.len()
+    while i < n {
+        let d: std.text.Decoded = std.text.decode_char(cleaned, i)
+        let clen: u64 = d.len
+        let w: u64 = std.text.char_width(d.c)
+        if w == 0u64 {
+            out.push(cleaned[i..i + clen])
+            i += clen
+            continue
+        }
+        if used + w > budget {
+            break
+        }
+        out.push(cleaned[i..i + clen])
+        used += w
+        i += clen
+    }
+    let trimmed: str = std.text.trim_end(out)
+    std.text.concat(trimmed, "…")
+}
+
+priv struct UiEntry {
+    is_header: bool,
+    title: str,
+    key: str,
+    name: str,
+    description: str,
+}
+
+priv fn build_entries(b: skill_manager.board.Board) -> Vec<UiEntry> {
+    let out: Vec<UiEntry> = []
+    for group in b.groups {
+        out.push(UiEntry {
+            is_header: true,
+            title: board_section_title(group),
+            key: "",
+            name: "",
+            description: "",
+        })
+        for row in group.rows {
+            out.push(UiEntry {
+                is_header: false,
+                title: board_row_title(row),
+                key: skill_manager.board.BoardRow.key(row),
+                name: row.name.clone(),
+                description: board_row_description(row),
+            })
+        }
+    }
+    out
+}
+
+priv fn filtered_entries(b: skill_manager.board.Board, filter: str) -> (Vec<UiEntry>, bool) {
+    let all = build_entries(b)
+    if filter.is_empty() {
+        return (all, true)
+    }
+    let needle: str = std.text.ascii_lower_str(filter)
+    let out: Vec<UiEntry> = []
+    for i in 0..all.len() {
+        let e = all[i]
+        let title_lower: str = std.text.ascii_lower_str(e.title)
+        if title_lower.contains(needle) {
+            out.push(e.clone())
+        }
+    }
+    if out.is_empty() {
+        return (all, false)
+    }
+    (out, true)
+}
+
+priv fn row_name_for_key(b: skill_manager.board.Board, key: str) -> Option<str> {
+    for group in b.groups {
+        for row in group.rows {
+            if skill_manager.board.BoardRow.key(row) == key {
+                return .Some(row.name.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub struct BoardUiState {
+    pub board: skill_manager.board.Board,
+    pub selected: Vec<str>,
+    pub filter: str = "",
+    pub pointed: u64 = 0u64,
+    pub submitted: bool = false,
+    pub cancelled: bool = false,
+}
+
+pub fn BoardUiState.from_board(b: skill_manager.board.Board) -> BoardUiState {
+    let selected: Vec<str> = []
+    for group in b.groups {
+        for row in group.rows {
+            if row.declared {
+                let key = skill_manager.board.BoardRow.key(row)
+                if !selected.contains(key) {
+                    selected.push(key)
+                }
+            }
+        }
+    }
+    let state = BoardUiState {
+        board: b.clone(),
+        selected,
+        filter: "",
+        pointed: 0u64,
+        submitted: false,
+        cancelled: false,
+    }
+    seek_first_row(mut state)
+    state
+}
+
+priv fn seek_first_row(mut s: BoardUiState) {
+    let (entries, _found) = filtered_entries(s.board, s.filter)
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        s.pointed = 0u64
+        return
+    }
+    let p: u64 = 0u64
+    let guard: u64 = 0u64
+    while entries[p].is_header && guard < n {
+        p = (p + 1u64) % n
+        guard += 1u64
+    }
+    s.pointed = p
+}
+
+pub fn BoardUiState.handle_char(mut s: BoardUiState, ch: u32) {
+    if ch < 33u32 || ch > 126u32 {
+        return
+    }
+    s.filter.push_scalar(ch)
+    s.pointed = 0u64
+    seek_first_row(mut s)
+}
+
+pub fn BoardUiState.handle_backspace(mut s: BoardUiState) {
+    let n: u64 = s.filter.len()
+    if n > 1u64 {
+        s.filter = s.filter[0..n - 1u64].clone()
+    } else {
+        s.filter = ""
+    }
+    s.pointed = 0u64
+    seek_first_row(mut s)
+}
+
+pub fn BoardUiState.move_down(mut s: BoardUiState) {
+    let (entries, _found) = filtered_entries(s.board, s.filter)
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        return
+    }
+    let cur: u64 = if s.pointed < n { s.pointed } else { 0u64 }
+    let p: u64 = (cur + 1u64) % n
+    let guard: u64 = 0u64
+    while entries[p].is_header && guard < n {
+        p = (p + 1u64) % n
+        guard += 1u64
+    }
+    s.pointed = p
+}
+
+pub fn BoardUiState.move_up(mut s: BoardUiState) {
+    let (entries, _found) = filtered_entries(s.board, s.filter)
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        return
+    }
+    let cur: u64 = if s.pointed < n { s.pointed } else { 0u64 }
+    let p: u64 = if cur == 0u64 { n - 1u64 } else { cur - 1u64 }
+    let guard: u64 = 0u64
+    while entries[p].is_header && guard < n {
+        p = if p == 0u64 { n - 1u64 } else { p - 1u64 }
+        guard += 1u64
+    }
+    s.pointed = p
+}
+
+pub fn BoardUiState.toggle(mut s: BoardUiState) {
+    let (entries, _found) = filtered_entries(s.board, s.filter)
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        return
+    }
+    let p: u64 = if s.pointed < n { s.pointed } else { 0u64 }
+    let entry = entries[p]
+    if entry.is_header {
+        return
+    }
+    let key: str = entry.key.clone()
+    let name: str = entry.name.clone()
+    if s.selected.contains(key) {
+        let kept: Vec<str> = []
+        let sel_len: u64 = s.selected.len()
+        for i in 0..sel_len {
+            if s.selected[i] != key {
+                kept.push(s.selected[i].clone())
+            }
+        }
+        s.selected = kept
+        return
+    }
+    let kept: Vec<str> = []
+    let sel_len: u64 = s.selected.len()
+    for i in 0..sel_len {
+        let sel: str = s.selected[i].clone()
+        if sel == key {
+            continue
+        }
+        let sel_name: Option<str> = row_name_for_key(s.board, sel)
+        if sel_name is .Some(twin_name) {
+            if twin_name == name {
+                continue
+            }
+        }
+        kept.push(sel)
+    }
+    s.selected = kept
+    s.selected.push(key)
+}
+
+pub fn BoardUiState.handle_escape(mut s: BoardUiState) -> bool {
+    if s.filter.is_empty() {
+        return true
+    }
+    s.filter = ""
+    s.pointed = 0u64
+    seek_first_row(mut s)
+    false
+}
+
+pub fn BoardUiState.selected_in_display_order(s: BoardUiState) -> Vec<str> {
+    let out: Vec<str> = []
+    for group in s.board.groups {
+        for row in group.rows {
+            let key = skill_manager.board.BoardRow.key(row)
+            if s.selected.contains(key) {
+                out.push(key)
+            }
+        }
+    }
+    out
+}
+
+pub fn BoardUiState.unsaved_counts(s: BoardUiState) -> (u64, u64) {
+    skill_manager.board.counts(s.board, s.selected)
+}
+
+pub fn BoardUiState.header_text(s: BoardUiState) -> str {
+    let (added, removed) = s.unsaved_counts()
+    let base: str = "? Skills (${s.board.scope} scope)"
+    if s.submitted {
+        return "${base} done (+${added} −${removed})"
+    }
+    let state: str = if added > 0u64 || removed > 0u64 {
+        " unsaved +${added} −${removed}"
+    } else {
+        ""
+    }
+    "${base}${state} (type · ↑↓ · space · enter=apply · Esc/Ctrl-C)"
+}
+
+pub fn draw_board_state<Msg>(mut v: tui.View<Msg>, s: BoardUiState) {
+    let th = v.theme()
+    let cols: u64 = v.width().to_u64()
+    let term_rows: u64 = v.height().to_u64()
+    let (entries, found) = filtered_entries(s.board, s.filter)
+    let has_search: bool = !s.filter.is_empty()
+    let search_visible: bool = has_search && term_rows >= 2u64
+    let search_rows: u64 = if search_visible { 1u64 } else { 0u64 }
+    let reserved: u64 = 1u64 + search_rows
+    let list_height: u64 = if term_rows > reserved { term_rows - reserved } else { 0u64 }
+    let n: u64 = entries.len()
+    let pointed: u64 = if n == 0u64 {
+        0u64
+    } else if s.pointed < n {
+        s.pointed
+    } else {
+        n - 1u64
+    }
+    let top: u64 = if list_height == 0u64 || n == 0u64 {
+        0u64
+    } else if pointed >= list_height {
+        pointed - list_height + 1u64
+    } else {
+        0u64
+    }
+    let remaining: u64 = if n > top { n - top } else { 0u64 }
+    let count: u64 = if remaining < list_height { remaining } else { list_height }
+    let ptr_st: tui.Style = .{ foreground: th.accent.foreground, attributes: th.accent.attributes, bold: true }
+    let ok_st: tui.Style = .{ foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let hi_st: tui.Style = .{ foreground: th.accent.foreground, attributes: th.accent.attributes, bold: true }
+    let sep_st: tui.Style = .{ foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let dim_st: tui.Style = .{ foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let search_ok_st: tui.Style = .{ foreground: th.accent.foreground, attributes: th.accent.attributes }
+    let search_bad_st: tui.Style = .{ foreground: th.danger.foreground, attributes: th.danger.attributes }
+    let search_st: tui.Style = if found { search_ok_st } else { search_bad_st }
+    v.col_keyed("board", width: .Fill, height: .Fill) { v =>
+        v.text(s.header_text(), foreground: th.title.foreground, attributes: th.title.attributes, bold: true)
+        for i in 0..count {
+            let idx: u64 = top + i
+            let is_pointed: bool = idx == pointed
+            v.rich(width: .Fill, height: .fixed(1)) { v =>
+                let e = entries[idx]
+                let selected: bool = s.selected.contains(e.key)
+                let pointer: str = if is_pointed { " ❯ " } else { "   " }
+                if is_pointed {
+                    v.span(pointer, ptr_st)
+                } else {
+                    v.span(pointer)
+                }
+                if e.is_header {
+                    v.span(e.title, sep_st)
+                } else {
+                    let ind: str = if selected { "● " } else { "○ " }
+                    if selected {
+                        v.span(ind, ok_st)
+                        v.span(e.title, ok_st)
+                    } else if is_pointed {
+                        v.span(ind)
+                        v.span(e.title, hi_st)
+                    } else {
+                        v.span(ind)
+                        v.span(e.title)
+                    }
+                    if is_pointed && !e.description.is_empty() {
+                        let used: u64 = 3u64 + 2u64 + display_width(e.title)
+                        let gap: u64 = 2u64
+                        let avail: u64 = if cols > used + gap { cols - used - gap } else { 0u64 }
+                        let desc: str = truncate_description(e.description, avail)
+                        if !desc.is_empty() {
+                            let tail: str = "  ${desc}"
+                            v.span(tail, dim_st)
+                        }
+                    }
+                }
+            }
+        }
+        if search_visible {
+            v.rich(width: .Fill, height: .fixed(1)) { v =>
+                v.span("/ ")
+                v.span(s.filter, search_st)
+                v.span("...")
+            }
+        }
+    }
+}
+
+priv fn is_ctrl_letter(code: u32, key: u32, us_key: Option<u32>, letter: u32) -> bool {
+    let upper: u32 = letter - 32u32
+    if code == letter || code == upper {
+        return true
+    }
+    if key != 0u32 && (key == letter || key == upper) {
+        return true
+    }
+    let non_ascii: bool = key > 127u32 || (key == 0u32 && code > 127u32)
+    if non_ascii {
+        if us_key is .Some(u) {
+            if u == letter || u == upper {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn handle_key(mut s: BoardUiState, code: u32, mods: u8, kind: u8, key: u32, us_key: Option<u32>) -> tui.Action {
+    if kind == terminal.KEY_RELEASE {
+        return tui.Action.None
+    }
+    let m: u8 = mods & tui.engine.KEY_MOD_MASK
+    if m == terminal.MOD_CTRL {
+        if code == 3u32 || is_ctrl_letter(code, key, us_key, 99u32) {
+            s.cancelled = true
+            return tui.Action.Quit
+        }
+    }
+    if code == 3u32 && m == 0u8 {
+        s.cancelled = true
+        return tui.Action.Quit
+    }
+    if code == terminal.KEY_UP && m == 0u8 {
+        s.move_up()
+        return tui.Action.Redraw
+    }
+    if code == terminal.KEY_DOWN && m == 0u8 {
+        s.move_down()
+        return tui.Action.Redraw
+    }
+    if m == terminal.MOD_CTRL && is_ctrl_letter(code, key, us_key, 110u32) {
+        s.move_down()
+        return tui.Action.Redraw
+    }
+    if m == terminal.MOD_CTRL && is_ctrl_letter(code, key, us_key, 112u32) {
+        s.move_up()
+        return tui.Action.Redraw
+    }
+    if (code == terminal.KEY_ENTER && (m == 0u8 || m == terminal.MOD_CTRL))
+        || (m == terminal.MOD_CTRL && is_ctrl_letter(code, key, us_key, 109u32))
+    {
+        s.submitted = true
+        return tui.Action.Quit
+    }
+    if code == terminal.KEY_ESCAPE && m == 0u8 {
+        if s.handle_escape() {
+            s.cancelled = true
+            return tui.Action.Quit
+        }
+        return tui.Action.Redraw
+    }
+    if code == 32u32 && m == 0u8 {
+        s.toggle()
+        return tui.Action.Redraw
+    }
+    if (code == terminal.KEY_BACKSPACE || code == 8u32) && m == 0u8 {
+        s.handle_backspace()
+        return tui.Action.Redraw
+    }
+    if (m & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0u8 {
+        if code >= 33u32 && code <= 126u32 {
+            s.handle_char(code)
+            return tui.Action.Redraw
+        }
+    }
+    tui.Action.None
+}
+
+priv fn run_draw(mut s: BoardUiState, mut v: tui.View<u32>) {
+    draw_board_state(mut v, s)
+}
+
+priv fn run_on(mut _s: BoardUiState, move _msg: u32) -> tui.Action {
+    tui.Action.None
+}
+
+priv fn run_on_event(mut s: BoardUiState, ev: terminal.Event, _rx: [u8]) -> tui.Action {
+    match ev {
+        terminal.Event.Key { code, mods, kind, key, us_key } => handle_key(mut s, code, mods, kind, key, us_key),
+        _ => tui.Action.None,
+    }
+}
+
+pub fn run_board_ui(b: skill_manager.board.Board) -> Vec<str> needs { std.sys.Env, std.sys.Clock, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } fails { BoardCancelled } {
+    let state = BoardUiState.from_board(b)
+    let caps: terminal.Caps = terminal.caps_from_env()
+    let config: tui.RunConfig = tui.RunConfig { alt_screen: true, title: "Skills", mouse: false }
+    let rt: tui.Runtime<u32> = tui.Runtime.new<u32>(80u16, 24u16, ui.tokens.Theme.Dark, caps, config)
+    let wch: terminal.WakeChannel = terminal.WakeChannel.open()
+    let rx_ch: std.sync.Channel<u32> = std.sync.Channel.new<u32>(1u64)
+    let _rc: i32 = tui.run(mut rt, mut state, config, wch, rx_ch, run_draw, run_on, run_on_event)
+    terminal.WakeChannel.close(move wch)
+    let _ = std.sync.Channel.into_vec(move rx_ch)
+    if state.cancelled || !state.submitted {
+        fail BoardCancelled {}
+    }
+    state.selected_in_display_order()
+}

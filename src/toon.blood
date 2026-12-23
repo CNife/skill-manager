@@ -1,0 +1,1549 @@
+namespace skill_manager.toon
+
+pub enum ToonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Str(str),
+    Array(Vec<ToonValue>),
+    Object(Vec<(str, ToonValue)>),
+}
+
+pub fn encode(v: ToonValue) -> str {
+    let out: str = ""
+    emit_root(mut out, v)
+    out
+}
+
+pub fn truncate_text(text: str, max_chars: u64, full: bool) -> (str, bool) {
+    if full {
+        return (text.clone(), false)
+    }
+    let total: u64 = text.char_count()
+    if total <= max_chars {
+        return (text.clone(), false)
+    }
+    let cut: u64 = 0
+    let count: u64 = 0
+    while count < max_chars && cut < text.len() {
+        let d: std.text.Decoded = std.text.decode_char(text, cut)
+        cut += d.len
+        count += 1
+    }
+    let out: str = ""
+    if cut > 0 {
+        out.push(text[0..cut])
+    }
+    out.push(" ... (truncated, ")
+    out.push_u64(total)
+    out.push(" chars total)")
+    (out, true)
+}
+
+pub fn encode_error(err: skill_manager.results.AppError) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("error", ToonValue.Str(err.message.clone())))
+    entries.push(("code", ToonValue.Str(err.code.clone())))
+    if !err.help.is_empty() {
+        entries.push(("help", strings_value(err.help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_home(res: skill_manager.results.HomeResult, fields: Option<Vec<str>>, full: bool) -> str {
+    let selected: Vec<str> = normalize_list_fields(fields)
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("bin", ToonValue.Str(res.bin.clone())))
+    entries.push(("description", ToonValue.Str(res.description.clone())))
+    entries.push(("scope", ToonValue.Str(res.list.scope.clone())))
+    entries.push(("summary", ToonValue.Str(home_summary(res))))
+    entries.push(("skills", skills_table_or_zero(res.list, selected)))
+    let (warn_rows, warn_truncated): (Vec<ToonValue>, bool) = build_warnings_rows(res.list.warnings, full)
+    if !warn_rows.is_empty() {
+        entries.push(("warnings", ToonValue.Array(warn_rows)))
+    }
+    let help: Vec<str> = list_help(res.list, warn_truncated)
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_list(res: skill_manager.results.ListResult, fields: Option<Vec<str>>, full: bool) -> str {
+    let selected: Vec<str> = normalize_list_fields(fields)
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("scope", ToonValue.Str(res.scope.clone())))
+    entries.push(("summary", ToonValue.Str(list_summary(res))))
+    entries.push(("skills", skills_table_or_zero(res, selected)))
+    let (warn_rows, warn_truncated): (Vec<ToonValue>, bool) = build_warnings_rows(res.warnings, full)
+    if !warn_rows.is_empty() {
+        entries.push(("warnings", ToonValue.Array(warn_rows)))
+    }
+    let help: Vec<str> = list_help(res, warn_truncated)
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_sync(res: skill_manager.results.SyncResult) -> str {
+    let entries: Vec<(str, ToonValue)> = sync_entries(res, true)
+    let help: Vec<str> = []
+    if !res.sources.is_empty() || !res.links.is_empty() {
+        add_help(mut help, scope_cmd(res.scope, "list"))
+        add_help(mut help, "skill-manager doctor")
+    }
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_enable(res: skill_manager.results.EnableResult) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("scope", ToonValue.Str(res.scope.clone())))
+    entries.push(("summary", ToonValue.Str(enable_summary(res))))
+    entries.push(("outcomes", enable_outcomes_value(res.outcomes)))
+    if res.sync is .Some(s) {
+        let nested: Vec<(str, ToonValue)> = sync_entries(s, false)
+        entries.push(("sync", ToonValue.Object(nested)))
+    }
+    let (warn_rows, _warn_truncated): (Vec<ToonValue>, bool) = build_warnings_rows(res.warnings, true)
+    if !warn_rows.is_empty() {
+        entries.push(("warnings", ToonValue.Array(warn_rows)))
+    }
+    let help: Vec<str> = []
+    let has_conflict: bool = any_enable_conflict(res.outcomes)
+    if !res.warnings.is_empty() || has_conflict {
+        add_help(mut help, "skill-manager doctor")
+    }
+    if any_enable_action(res.outcomes) {
+        add_help(mut help, scope_cmd(res.scope, "list"))
+    }
+    if res.outcomes.is_empty() {
+        add_help(mut help, scope_cmd(res.scope, "enable <owner/repo> <name>"))
+    }
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_disable(res: skill_manager.results.DisableResult) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("scope", ToonValue.Str(res.scope.clone())))
+    entries.push(("summary", ToonValue.Str(disable_summary(res))))
+    entries.push(("outcomes", disable_outcomes_value(res.outcomes)))
+    let help: Vec<str> = []
+    if any_disable_action(res.outcomes) {
+        add_help(mut help, scope_cmd(res.scope, "list"))
+    }
+    if any_disable_kept(res.outcomes) {
+        add_help(mut help, "skill-manager doctor")
+    }
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_doctor(res: skill_manager.results.DoctorResult, full: bool) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("summary", ToonValue.Str(doctor_summary(res.problems))))
+    if res.problems.is_empty() {
+        entries.push(("problems", ToonValue.Str("0 problems found")))
+        return encode(ToonValue.Object(entries))
+    }
+    let has_name: bool = doctor_has_name(res.problems)
+    let has_repo: bool = doctor_has_repo(res.problems)
+    let has_path: bool = doctor_has_path(res.problems)
+    let rows: Vec<ToonValue> = []
+    let any_truncated: bool = false
+    for p in res.problems {
+        let row: Vec<(str, ToonValue)> = []
+        row.push(("code", ToonValue.Str(p.code.clone())))
+        row.push(("scope", ToonValue.Str(p.scope.clone())))
+        let (msg, was_trunc): (str, bool) = truncate_text(p.message, 500, full)
+        if was_trunc {
+            any_truncated = true
+        }
+        row.push(("message", ToonValue.Str(msg)))
+        row.push(("fix", ToonValue.Str(p.fix.clone())))
+        if has_name {
+            row.push(("name", opt_str_value(p.name)))
+        }
+        if has_repo {
+            row.push(("repo", opt_str_value(p.repo)))
+        }
+        if has_path {
+            row.push(("path", opt_str_value(p.path)))
+        }
+        rows.push(ToonValue.Object(row))
+    }
+    entries.push(("problems", ToonValue.Array(rows)))
+    if any_truncated {
+        let help: Vec<str> = []
+        add_help(mut help, "Run `skill-manager doctor --full` to see full messages")
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_source_list(res: skill_manager.results.SourceListResult, fields: Option<Vec<str>>) -> str {
+    let selected: Vec<str> = normalize_source_fields(fields)
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("summary", ToonValue.Str(source_list_summary(res))))
+    if res.sources.is_empty() {
+        entries.push(("sources", ToonValue.Str("0 sources registered")))
+    } else {
+        let rows: Vec<ToonValue> = []
+        for src in res.sources {
+            let row: Vec<(str, ToonValue)> = []
+            for f in selected {
+                if f == "repo" {
+                    row.push((f.clone(), ToonValue.Str(src.repo.clone())))
+                } else if f == "commit" {
+                    row.push((f.clone(), ToonValue.Str(src.commit.clone())))
+                } else if f == "url" {
+                    row.push((f.clone(), ToonValue.Str(src.url.clone())))
+                } else if f == "cached" {
+                    row.push((f.clone(), ToonValue.Bool(src.cached)))
+                }
+            }
+            rows.push(ToonValue.Object(row))
+        }
+        entries.push(("sources", ToonValue.Array(rows)))
+    }
+    let help: Vec<str> = []
+    if res.sources.is_empty() {
+        add_help(mut help, "skill-manager source add <owner/repo>")
+    } else {
+        add_help(mut help, "skill-manager source update")
+        add_help(mut help, "skill-manager source available-skills")
+    }
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_source_add(res: skill_manager.results.SourceAddResult) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("action", ToonValue.Str(res.action.clone())))
+    entries.push(("repo", ToonValue.Str(res.repo.clone())))
+    entries.push(("commit", ToonValue.Str(res.commit.clone())))
+    let short: str = skill_manager.results.short_sha(res.commit)
+    let summary: str = if res.action == "added" {
+        "added ${res.repo} at $short"
+    } else {
+        "${res.action}: ${res.repo} at $short"
+    }
+    entries.push(("summary", ToonValue.Str(summary)))
+    let help: Vec<str> = []
+    add_help(mut help, "skill-manager source available-skills <owner/repo>")
+    entries.push(("help", strings_value(help)))
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_source_remove(res: skill_manager.results.SourceRemoveResult) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("action", ToonValue.Str(res.action.clone())))
+    entries.push(("repo", ToonValue.Str(res.repo.clone())))
+    if !res.referenced_scopes.is_empty() {
+        entries.push(("referenced_scopes", strings_value(res.referenced_scopes)))
+    }
+    let summary: str = if res.referenced_scopes.is_empty() {
+        "removed ${res.repo}"
+    } else {
+        let scopes: str = std.text.join(res.referenced_scopes, ", ")
+        "removed ${res.repo}; still referenced by $scopes"
+    }
+    entries.push(("summary", ToonValue.Str(summary)))
+    if !res.referenced_scopes.is_empty() {
+        let help: Vec<str> = []
+        add_help(mut help, "skill-manager source add <owner/repo>")
+        add_help(mut help, "skill-manager doctor")
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_source_update(res: skill_manager.results.SourceUpdateResult) -> str {
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("summary", ToonValue.Str(source_update_summary(res))))
+    if res.updates.is_empty() {
+        entries.push(("updates", ToonValue.Str("0 sources registered")))
+        let help: Vec<str> = []
+        add_help(mut help, "skill-manager source add <owner/repo>")
+        entries.push(("help", strings_value(help)))
+        return encode(ToonValue.Object(entries))
+    }
+    let has_old: bool = source_update_has_old(res.updates)
+    let rows: Vec<ToonValue> = []
+    for u in res.updates {
+        let row: Vec<(str, ToonValue)> = []
+        row.push(("repo", ToonValue.Str(u.repo.clone())))
+        row.push(("commit", ToonValue.Str(u.commit.clone())))
+        row.push(("action", ToonValue.Str(u.action.clone())))
+        if has_old {
+            row.push(("old_commit", opt_str_value(u.old_commit)))
+        }
+        rows.push(ToonValue.Object(row))
+    }
+    entries.push(("updates", ToonValue.Array(rows)))
+    if source_update_changed(res.updates) {
+        let help: Vec<str> = []
+        add_help(mut help, "skill-manager doctor")
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+pub fn encode_available_skills(res: skill_manager.results.AvailableSkillsResult, fields: Option<Vec<str>>, full: bool) -> str {
+    let selected: Vec<str> = normalize_available_fields(fields)
+    let show_description: bool = selected.contains("description")
+    let entries: Vec<(str, ToonValue)> = []
+    entries.push(("summary", ToonValue.Str(available_summary(res))))
+    let any_truncated: bool = false
+    if res.skills.is_empty() {
+        entries.push(("skills", ToonValue.Str(available_zero_state(res))))
+    } else {
+        let rows: Vec<ToonValue> = []
+        for item in res.skills {
+            let row: Vec<(str, ToonValue)> = []
+            for f in selected {
+                if f == "name" {
+                    row.push((f.clone(), ToonValue.Str(item.name.clone())))
+                } else if f == "repo" {
+                    row.push((f.clone(), ToonValue.Str(item.repo.clone())))
+                } else if f == "path" {
+                    row.push((f.clone(), ToonValue.Str(item.path.clone())))
+                } else if f == "description" {
+                    let (desc, was_trunc): (str, bool) = truncate_text(item.description, 500, full)
+                    if was_trunc {
+                        any_truncated = true
+                    }
+                    row.push((f.clone(), ToonValue.Str(desc)))
+                }
+            }
+            rows.push(ToonValue.Object(row))
+        }
+        entries.push(("skills", ToonValue.Array(rows)))
+    }
+    let help: Vec<str> = []
+    if show_description && any_truncated {
+        let base: str = match res.repo_filter {
+            .Some(r) => "skill-manager source available-skills $r",
+            .None => "skill-manager source available-skills",
+        }
+        let hint: str = "Run `$base --fields name,repo,path,description --full` to see full descriptions"
+        add_help(mut help, hint)
+    }
+    if res.skills.is_empty() {
+        add_help(mut help, "skill-manager source add <owner/repo>")
+        if res.repo_filter is .Some(r) && !res.include_all {
+            let cmd: str = "skill-manager source available-skills $r --all"
+            add_help(mut help, cmd)
+        }
+    } else {
+        add_help(mut help, "skill-manager enable <owner/repo> <name>")
+        if res.repo_filter is .Some(r) && !res.include_all {
+            let cmd: str = "skill-manager source available-skills $r --all"
+            add_help(mut help, cmd)
+        }
+    }
+    if !help.is_empty() {
+        entries.push(("help", strings_value(help)))
+    }
+    encode(ToonValue.Object(entries))
+}
+
+priv fn is_primitive(v: ToonValue) -> bool {
+    match v {
+        ToonValue.Object(_) => false,
+        ToonValue.Array(_) => false,
+        _ => true,
+    }
+}
+
+priv fn encode_primitive(v: ToonValue) -> str {
+    match v {
+        ToonValue.Null => "null",
+        ToonValue.Bool(b) => if b { "true" } else { "false" },
+        ToonValue.Int(n) => {
+            let out: str = ""
+            out.push_i64(n)
+            out
+        }
+        ToonValue.Uint(n) => {
+            let out: str = ""
+            out.push_u64(n)
+            out
+        }
+        ToonValue.Str(s) => encode_string_literal(s),
+        _ => "",
+    }
+}
+
+priv fn is_valid_unquoted_key(key: str) -> bool {
+    if key.is_empty() {
+        return false
+    }
+    let first: u8 = key.byte(0)
+    let first_ok: bool = (first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_'
+    if !first_ok {
+        return false
+    }
+    for i in 1..key.len() {
+        let b: u8 = key.byte(i)
+        let ok: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn encode_key(key: str) -> str {
+    if is_valid_unquoted_key(key) {
+        return key.clone()
+    }
+    let out: str = "\""
+    out.push(escape_string(key))
+    out.push("\"")
+    out
+}
+
+priv fn is_digit_byte(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_numeric_like(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0
+    if i < n && s.byte(i) == '-' {
+        i += 1
+    }
+    let digits_start: u64 = i
+    while i < n && is_digit_byte(s.byte(i)) {
+        i += 1
+    }
+    if i == digits_start {
+        return false
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        let frac_start: u64 = i
+        while i < n && is_digit_byte(s.byte(i)) {
+            i += 1
+        }
+        if i == frac_start {
+            return false
+        }
+    }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1
+        if i < n && (s.byte(i) == '+' || s.byte(i) == '-') {
+            i += 1
+        }
+        let exp_start: u64 = i
+        while i < n && is_digit_byte(s.byte(i)) {
+            i += 1
+        }
+        if i == exp_start {
+            return false
+        }
+    }
+    i == n
+}
+
+priv fn is_safe_unquoted(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    if s == "true" || s == "false" || s == "null" {
+        return false
+    }
+    let trimmed: view str = s.trim_view()
+    if trimmed.len() != s.len() {
+        return false
+    }
+    let first: u8 = s.byte(0)
+    if first == '-' || first == '#' {
+        return false
+    }
+    if is_numeric_like(s) {
+        return false
+    }
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b == ':' || b == '"' || b == '\\' || b == '[' || b == ']' || b == '{' || b == '}' || b == ',' || b < 0x20 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn escape_string(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let d: std.text.Decoded = std.text.decode_char(s, i)
+        let c = d.c
+        if c == '\\' {
+            out.push("\\\\")
+        } else if c == '"' {
+            out.push("\\\"")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c < 0x20 {
+            out.push("\\u")
+            std.text.push_hex_u64(mut out, c.to_u64(), 4)
+        } else {
+            let end: u64 = i + d.len
+            out.push(s[i..end])
+        }
+        i += d.len
+    }
+    out
+}
+
+priv fn encode_string_literal(s: str) -> str {
+    if is_safe_unquoted(s) {
+        return s.clone()
+    }
+    let out: str = "\""
+    out.push(escape_string(s))
+    out.push("\"")
+    out
+}
+
+priv fn newline_indent(mut out: str, depth: u64) {
+    if !out.is_empty() {
+        out.push("\n")
+    }
+    if depth > 0 {
+        out.push(std.text.repeat("  ", depth))
+    }
+}
+
+priv fn emit_root(mut out: str, v: ToonValue) {
+    match v {
+        ToonValue.Object(entries) => {
+            if !entries.is_empty() {
+                emit_object(mut out, entries, 0)
+            }
+        }
+        ToonValue.Array(items) => {
+            emit_array_lines(mut out, "", items, 0, false)
+        }
+        _ => {
+            out.push(encode_primitive(v))
+        }
+    }
+}
+
+priv fn emit_object(mut out: str, entries: Vec<(str, ToonValue)>, depth: u64) {
+    for pair in entries {
+        emit_field(mut out, pair.0, pair.1, depth)
+    }
+}
+
+priv fn emit_field(mut out: str, key: str, val: ToonValue, depth: u64) {
+    match val {
+        ToonValue.Object(entries) => {
+            newline_indent(mut out, depth)
+            out.push(encode_key(key))
+            out.push(":")
+            if !entries.is_empty() {
+                emit_object(mut out, entries, depth + 1)
+            }
+        }
+        ToonValue.Array(items) => {
+            emit_array_lines(mut out, key, items, depth, true)
+        }
+        _ => {
+            newline_indent(mut out, depth)
+            out.push(encode_key(key))
+            out.push(": ")
+            out.push(encode_primitive(val))
+        }
+    }
+}
+
+priv fn all_primitives(items: Vec<ToonValue>) -> bool {
+    for item in items {
+        if !is_primitive(item) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn all_primitive_arrays(items: Vec<ToonValue>) -> bool {
+    for item in items {
+        match item {
+            ToonValue.Array(inner) => {
+                if !all_primitives(inner) {
+                    return false
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn tabular_fields(items: Vec<ToonValue>) -> Option<Vec<str>> {
+    let fields: Vec<str> = []
+    match items[0] {
+        ToonValue.Object(entries) => {
+            for pair in entries {
+                if !is_primitive(pair.1) {
+                    return .None
+                }
+                fields.push(pair.0.clone())
+            }
+        }
+        _ => return .None,
+    }
+    if fields.is_empty() {
+        return .None
+    }
+    for item in items {
+        match item {
+            ToonValue.Object(entries) => {
+                if entries.len() != fields.len() {
+                    return .None
+                }
+                for j in 0..fields.len() {
+                    if entries[j].0 != fields[j] {
+                        return .None
+                    }
+                    if !is_primitive(entries[j].1) {
+                        return .None
+                    }
+                }
+            }
+            _ => return .None,
+        }
+    }
+    .Some(fields)
+}
+
+priv fn push_fields_header(mut out: str, fields: Vec<str>) {
+    for j in 0..fields.len() {
+        if j > 0 {
+            out.push(",")
+        }
+        out.push(encode_key(fields[j]))
+    }
+}
+
+priv fn write_tabular_rows(mut out: str, rows: Vec<ToonValue>, fields: Vec<str>, depth: u64) {
+    for row in rows {
+        match row {
+            ToonValue.Object(entries) => {
+                newline_indent(mut out, depth)
+                for j in 0..fields.len() {
+                    if j > 0 {
+                        out.push(",")
+                    }
+                    out.push(encode_primitive(entries[j].1))
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn emit_array_lines(mut out: str, key: str, items: Vec<ToonValue>, depth: u64, has_key: bool) {
+    let n: u64 = items.len()
+    let prefix: str = if has_key { encode_key(key) } else { "" }
+    if n == 0 {
+        newline_indent(mut out, depth)
+        if has_key {
+            out.push(prefix)
+            out.push(": []")
+        } else {
+            out.push("[]")
+        }
+        return
+    }
+    if all_primitives(items) {
+        newline_indent(mut out, depth)
+        out.push(prefix)
+        out.push("[")
+        out.push_u64(n)
+        out.push("]: ")
+        for i in 0..n {
+            if i > 0 {
+                out.push(",")
+            }
+            out.push(encode_primitive(items[i]))
+        }
+        return
+    }
+    if all_primitive_arrays(items) {
+        newline_indent(mut out, depth)
+        out.push(prefix)
+        out.push("[")
+        out.push_u64(n)
+        out.push("]:")
+        for item in items {
+            match item {
+                ToonValue.Array(inner) => {
+                    newline_indent(mut out, depth + 1)
+                    out.push("- [")
+                    out.push_u64(inner.len())
+                    out.push("]:")
+                    if !inner.is_empty() {
+                        out.push(" ")
+                        for j in 0..inner.len() {
+                            if j > 0 {
+                                out.push(",")
+                            }
+                            out.push(encode_primitive(inner[j]))
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        return
+    }
+    let tab_opt: Option<Vec<str>> = tabular_fields(items)
+    if tab_opt is .Some(fields) {
+        newline_indent(mut out, depth)
+        out.push(prefix)
+        out.push("[")
+        out.push_u64(n)
+        out.push("]{")
+        push_fields_header(mut out, fields)
+        out.push("}:")
+        write_tabular_rows(mut out, items, fields, depth + 1)
+        return
+    }
+    newline_indent(mut out, depth)
+    out.push(prefix)
+    out.push("[")
+    out.push_u64(n)
+    out.push("]:")
+    for item in items {
+        emit_list_item(mut out, item, depth + 1)
+    }
+}
+
+priv fn emit_list_item(mut out: str, item: ToonValue, depth: u64) {
+    if is_primitive(item) {
+        newline_indent(mut out, depth)
+        out.push("- ")
+        out.push(encode_primitive(item))
+        return
+    }
+    match item {
+        ToonValue.Array(inner) => {
+            let m: u64 = inner.len()
+            if all_primitives(inner) {
+                newline_indent(mut out, depth)
+                out.push("- [")
+                out.push_u64(m)
+                out.push("]:")
+                if m > 0 {
+                    out.push(" ")
+                    for j in 0..m {
+                        if j > 0 {
+                            out.push(",")
+                        }
+                        out.push(encode_primitive(inner[j]))
+                    }
+                }
+                return
+            }
+            newline_indent(mut out, depth)
+            out.push("- [")
+            out.push_u64(m)
+            out.push("]:")
+            for el in inner {
+                emit_list_item(mut out, el, depth + 1)
+            }
+        }
+        ToonValue.Object(entries) => {
+            emit_object_list_item(mut out, entries, depth)
+        }
+        _ => {}
+    }
+}
+
+priv fn emit_object_list_item(mut out: str, entries: Vec<(str, ToonValue)>, depth: u64) {
+    if entries.is_empty() {
+        newline_indent(mut out, depth)
+        out.push("-")
+        return
+    }
+    let first_key: str = entries[0].0.clone()
+    match entries[0].1 {
+        ToonValue.Array(inner) => {
+            let m: u64 = inner.len()
+            if m == 0 {
+                newline_indent(mut out, depth)
+                out.push("- ")
+                out.push(encode_key(first_key))
+                out.push(": []")
+            } else if all_primitives(inner) {
+                newline_indent(mut out, depth)
+                out.push("- ")
+                out.push(encode_key(first_key))
+                out.push("[")
+                out.push_u64(m)
+                out.push("]: ")
+                for j in 0..m {
+                    if j > 0 {
+                        out.push(",")
+                    }
+                    out.push(encode_primitive(inner[j]))
+                }
+            } else {
+                let tab_opt: Option<Vec<str>> = tabular_fields(inner)
+                if tab_opt is .Some(fields) {
+                    newline_indent(mut out, depth)
+                    out.push("- ")
+                    out.push(encode_key(first_key))
+                    out.push("[")
+                    out.push_u64(m)
+                    out.push("]{")
+                    push_fields_header(mut out, fields)
+                    out.push("}:")
+                    write_tabular_rows(mut out, inner, fields, depth + 2)
+                } else {
+                    newline_indent(mut out, depth)
+                    out.push("- ")
+                    out.push(encode_key(first_key))
+                    out.push("[")
+                    out.push_u64(m)
+                    out.push("]:")
+                    for el in inner {
+                        emit_list_item(mut out, el, depth + 2)
+                    }
+                }
+            }
+        }
+        ToonValue.Object(inner_entries) => {
+            newline_indent(mut out, depth)
+            out.push("- ")
+            out.push(encode_key(first_key))
+            out.push(":")
+            if !inner_entries.is_empty() {
+                emit_object(mut out, inner_entries, depth + 2)
+            }
+        }
+        _ => {
+            newline_indent(mut out, depth)
+            out.push("- ")
+            out.push(encode_key(first_key))
+            out.push(": ")
+            out.push(encode_primitive(entries[0].1))
+        }
+    }
+    for i in 1..entries.len() {
+        emit_field(mut out, entries[i].0, entries[i].1, depth + 1)
+    }
+}
+
+priv fn count_label(n: u64, word: str) -> str {
+    if n == 1 {
+        "1 $word"
+    } else {
+        "$n ${word}s"
+    }
+}
+
+priv fn add_help(mut help: Vec<str>, item: str) {
+    if help.len() >= 3 {
+        return
+    }
+    if help.contains(item) {
+        return
+    }
+    help.push(item.clone())
+}
+
+priv fn strings_value(items: Vec<str>) -> ToonValue {
+    let vals: Vec<ToonValue> = []
+    for s in items {
+        vals.push(ToonValue.Str(s.clone()))
+    }
+    ToonValue.Array(vals)
+}
+
+priv fn opt_str_value(o: Option<str>) -> ToonValue {
+    if o is .Some(s) {
+        ToonValue.Str(s.clone())
+    } else {
+        ToonValue.Null
+    }
+}
+
+priv fn opt_bool_value(o: Option<bool>) -> ToonValue {
+    if o is .Some(b) {
+        ToonValue.Bool(b)
+    } else {
+        ToonValue.Null
+    }
+}
+
+priv fn scope_cmd(scope: str, rest: str) -> str {
+    if scope == "global" {
+        "skill-manager --global $rest"
+    } else {
+        "skill-manager $rest"
+    }
+}
+
+priv fn normalize_list_fields(fields: Option<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if fields is .Some(wanted) {
+        for f in wanted {
+            if is_list_field(f) && !out.contains(f) {
+                out.push(f.clone())
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("name")
+        out.push("link")
+        out.push("repo")
+        out.push("path")
+    }
+    out
+}
+
+priv fn is_list_field(f: str) -> bool {
+    f == "name" || f == "link" || f == "repo" || f == "path" || f == "target" || f == "enabled_globally" || f == "global_conflict"
+}
+
+priv fn normalize_source_fields(fields: Option<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if fields is .Some(wanted) {
+        for f in wanted {
+            if is_source_field(f) && !out.contains(f) {
+                out.push(f.clone())
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("repo")
+        out.push("commit")
+        out.push("cached")
+    }
+    out
+}
+
+priv fn is_source_field(f: str) -> bool {
+    f == "repo" || f == "commit" || f == "url" || f == "cached"
+}
+
+priv fn normalize_available_fields(fields: Option<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    if fields is .Some(wanted) {
+        for f in wanted {
+            if is_available_field(f) && !out.contains(f) {
+                out.push(f.clone())
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("name")
+        out.push("repo")
+        out.push("path")
+    }
+    out
+}
+
+priv fn is_available_field(f: str) -> bool {
+    f == "name" || f == "repo" || f == "path" || f == "description"
+}
+
+priv fn link_counts(skills: Vec<skill_manager.results.SkillStatus>) -> (u64, u64, u64, u64) {
+    let linked: u64 = 0
+    let broken: u64 = 0
+    let external: u64 = 0
+    let unlinked: u64 = 0
+    for s in skills {
+        if s.link == "linked" {
+            linked += 1
+        } else if s.link == "broken" {
+            broken += 1
+        } else if s.link == "external" {
+            external += 1
+        } else {
+            unlinked += 1
+        }
+    }
+    (linked, broken, external, unlinked)
+}
+
+priv fn list_summary(res: skill_manager.results.ListResult) -> str {
+    let total: u64 = res.skills.len()
+    let (linked, broken, external, unlinked): (u64, u64, u64, u64) = link_counts(res.skills)
+    let head: str = count_label(total, "skill")
+    let cached: str = count_label(res.source_rows.len(), "source")
+    "$head (linked $linked, broken $broken, external $external, unlinked $unlinked), $cached cached"
+}
+
+priv fn home_summary(res: skill_manager.results.HomeResult) -> str {
+    let total: u64 = res.list.skills.len()
+    let (linked, broken, external, unlinked): (u64, u64, u64, u64) = link_counts(res.list.skills)
+    let head: str = count_label(total, "skill")
+    let cached: u64 = res.cached_sources
+    let registered: u64 = res.registered_sources
+    "$head (linked $linked, broken $broken, external $external, unlinked $unlinked), $cached of $registered sources cached"
+}
+
+priv fn skills_table_or_zero(list: skill_manager.results.ListResult, selected: Vec<str>) -> ToonValue {
+    if list.skills.is_empty() {
+        return ToonValue.Str("0 skills declared in ${list.decl_file}")
+    }
+    let rows: Vec<ToonValue> = []
+    for s in list.skills {
+        let row: Vec<(str, ToonValue)> = []
+        for f in selected {
+            if f == "name" {
+                row.push((f.clone(), ToonValue.Str(s.name.clone())))
+            } else if f == "link" {
+                row.push((f.clone(), ToonValue.Str(s.link.clone())))
+            } else if f == "repo" {
+                row.push((f.clone(), ToonValue.Str(s.repo.clone())))
+            } else if f == "path" {
+                row.push((f.clone(), ToonValue.Str(s.path.clone())))
+            } else if f == "target" {
+                row.push((f.clone(), ToonValue.Str(s.target.clone())))
+            } else if f == "enabled_globally" {
+                row.push((f.clone(), opt_bool_value(s.enabled_globally)))
+            } else if f == "global_conflict" {
+                row.push((f.clone(), ToonValue.Bool(s.global_conflict)))
+            }
+        }
+        rows.push(ToonValue.Object(row))
+    }
+    ToonValue.Array(rows)
+}
+
+priv fn build_warnings_rows(warnings: Vec<skill_manager.results.WarningItem>, full: bool) -> (Vec<ToonValue>, bool) {
+    let rows: Vec<ToonValue> = []
+    let any_truncated: bool = false
+    for w in warnings {
+        let (msg, was_trunc): (str, bool) = truncate_text(w.message, 500, full)
+        if was_trunc {
+            any_truncated = true
+        }
+        let row: Vec<(str, ToonValue)> = []
+        row.push(("code", ToonValue.Str(w.code.clone())))
+        row.push(("message", ToonValue.Str(msg)))
+        rows.push(ToonValue.Object(row))
+    }
+    (rows, any_truncated)
+}
+
+priv fn list_help(res: skill_manager.results.ListResult, warnings_truncated: bool) -> Vec<str> {
+    let help: Vec<str> = []
+    if warnings_truncated {
+        add_help(mut help, "Run `skill-manager doctor --full` to see full messages")
+    }
+    let total: u64 = res.skills.len()
+    if total == 0 {
+        add_help(mut help, scope_cmd(res.scope, "source available-skills"))
+        add_help(mut help, scope_cmd(res.scope, "enable <owner/repo> <name>"))
+        return help
+    }
+    let has_sync_issue: bool = false
+    let needs_doctor: bool = warnings_truncated || !res.warnings.is_empty()
+    let has_conflict: bool = false
+    let has_external: bool = false
+    for s in res.skills {
+        if s.link == "broken" || s.link == "unlinked" {
+            has_sync_issue = true
+        }
+        if s.link == "external" {
+            has_external = true
+        }
+        if s.global_conflict {
+            has_conflict = true
+        }
+    }
+    let doctor_needed: bool = needs_doctor || has_conflict || has_external
+    if has_sync_issue {
+        add_help(mut help, scope_cmd(res.scope, "sync"))
+    }
+    if has_sync_issue || doctor_needed {
+        add_help(mut help, "skill-manager doctor")
+    }
+    if !has_sync_issue && !doctor_needed {
+        add_help(mut help, "skill-manager doctor")
+        add_help(mut help, scope_cmd(res.scope, "enable <owner/repo> <name>"))
+    } else if help.len() < 3 {
+        add_help(mut help, scope_cmd(res.scope, "enable <owner/repo> <name>"))
+    }
+    help
+}
+
+priv fn doctor_summary(problems: Vec<skill_manager.results.DoctorProblem>) -> str {
+    let n: u64 = problems.len()
+    if n == 0 {
+        return "0 problems found"
+    }
+    let codes: Vec<str> = []
+    let counts: Vec<u64> = []
+    for p in problems {
+        let found: bool = false
+        for i in 0..codes.len() {
+            if codes[i] == p.code {
+                counts[i] += 1
+                found = true
+                break
+            }
+        }
+        if !found {
+            codes.push(p.code.clone())
+            counts.push(1)
+        }
+    }
+    let head: str = if n == 1 { "1 problem" } else { "$n problems" }
+    let out: str = head
+    out.push(" (")
+    for i in 0..codes.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(codes[i])
+        out.push(": ")
+        out.push_u64(counts[i])
+    }
+    out.push(")")
+    out
+}
+
+priv fn doctor_has_name(problems: Vec<skill_manager.results.DoctorProblem>) -> bool {
+    for p in problems {
+        if p.name.is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn doctor_has_repo(problems: Vec<skill_manager.results.DoctorProblem>) -> bool {
+    for p in problems {
+        if p.repo.is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn doctor_has_path(problems: Vec<skill_manager.results.DoctorProblem>) -> bool {
+    for p in problems {
+        if p.path.is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn source_list_summary(res: skill_manager.results.SourceListResult) -> str {
+    let n: u64 = res.sources.len()
+    if n == 0 {
+        return "0 sources registered"
+    }
+    let cached: u64 = 0
+    for src in res.sources {
+        if src.cached {
+            cached += 1
+        }
+    }
+    let uncached: u64 = n - cached
+    let head: str = count_label(n, "source")
+    "$head ($cached cached, $uncached not cached)"
+}
+
+priv fn sync_entries(res: skill_manager.results.SyncResult, include_scope: bool) -> Vec<(str, ToonValue)> {
+    let entries: Vec<(str, ToonValue)> = []
+    if include_scope {
+        entries.push(("scope", ToonValue.Str(res.scope.clone())))
+    }
+    entries.push(("summary", ToonValue.Str(sync_summary(res))))
+    if res.sources.is_empty() {
+        entries.push(("sources", ToonValue.Str("0 sources")))
+    } else {
+        let has_old: bool = false
+        for s in res.sources {
+            if s.old_commit.is_some() {
+                has_old = true
+            }
+        }
+        let rows: Vec<ToonValue> = []
+        for s in res.sources {
+            let row: Vec<(str, ToonValue)> = []
+            row.push(("repo", ToonValue.Str(s.repo.clone())))
+            row.push(("commit", ToonValue.Str(s.commit.clone())))
+            row.push(("action", ToonValue.Str(s.action.clone())))
+            if has_old {
+                row.push(("old_commit", opt_str_value(s.old_commit)))
+            }
+            rows.push(ToonValue.Object(row))
+        }
+        entries.push(("sources", ToonValue.Array(rows)))
+    }
+    if res.links.is_empty() {
+        entries.push(("links", ToonValue.Str("0 links")))
+    } else {
+        let has_target: bool = false
+        for l in res.links {
+            if l.target.is_some() {
+                has_target = true
+            }
+        }
+        let rows: Vec<ToonValue> = []
+        for l in res.links {
+            let row: Vec<(str, ToonValue)> = []
+            row.push(("name", ToonValue.Str(l.name.clone())))
+            row.push(("action", ToonValue.Str(l.action.clone())))
+            if has_target {
+                row.push(("target", opt_str_value(l.target)))
+            }
+            rows.push(ToonValue.Object(row))
+        }
+        entries.push(("links", ToonValue.Array(rows)))
+    }
+    entries
+}
+
+priv fn sync_summary(res: skill_manager.results.SyncResult) -> str {
+    let parts: Vec<str> = []
+    if !res.sources.is_empty() {
+        let cloned: u64 = 0
+        let updated: u64 = 0
+        let uptodate: u64 = 0
+        for s in res.sources {
+            if s.action == "cloned" {
+                cloned += 1
+            } else if s.action == "updated" {
+                updated += 1
+            } else if s.action == "up_to_date" {
+                uptodate += 1
+            }
+        }
+        let detail: Vec<str> = []
+        if cloned > 0 {
+            detail.push("cloned $cloned")
+        }
+        if updated > 0 {
+            detail.push("updated $updated")
+        }
+        if uptodate > 0 {
+            detail.push("up_to_date $uptodate")
+        }
+        let head: str = count_label(res.sources.len(), "source")
+        if detail.is_empty() {
+            parts.push(head)
+        } else {
+            let line: str = head
+            line.push(" (")
+            line.push(std.text.join(detail, ", "))
+            line.push(")")
+            parts.push(line)
+        }
+    }
+    if !res.links.is_empty() {
+        let created: u64 = 0
+        let exists: u64 = 0
+        let updated: u64 = 0
+        let removed: u64 = 0
+        let skipped: u64 = 0
+        for l in res.links {
+            if l.action == "created" {
+                created += 1
+            } else if l.action == "exists" {
+                exists += 1
+            } else if l.action == "updated" {
+                updated += 1
+            } else if l.action == "removed" {
+                removed += 1
+            } else if l.action == "skipped" {
+                skipped += 1
+            }
+        }
+        let detail: Vec<str> = []
+        if created > 0 {
+            detail.push("created $created")
+        }
+        if exists > 0 {
+            detail.push("exists $exists")
+        }
+        if updated > 0 {
+            detail.push("updated $updated")
+        }
+        if removed > 0 {
+            detail.push("removed $removed")
+        }
+        if skipped > 0 {
+            detail.push("skipped $skipped")
+        }
+        let head: str = count_label(res.links.len(), "link")
+        if detail.is_empty() {
+            parts.push(head)
+        } else {
+            let line: str = head
+            line.push(" (")
+            line.push(std.text.join(detail, ", "))
+            line.push(")")
+            parts.push(line)
+        }
+    }
+    if parts.is_empty() {
+        return "nothing to sync"
+    }
+    std.text.join(parts, "; ")
+}
+
+priv fn enable_outcomes_value(outcomes: Vec<skill_manager.results.EnableOutcome>) -> ToonValue {
+    if outcomes.is_empty() {
+        return ToonValue.Str("0 skills enabled")
+    }
+    let has_eg: bool = false
+    let has_conflict: bool = false
+    for o in outcomes {
+        if o.enabled_globally.is_some() {
+            has_eg = true
+        }
+        if o.global_conflict {
+            has_conflict = true
+        }
+    }
+    let rows: Vec<ToonValue> = []
+    for o in outcomes {
+        let row: Vec<(str, ToonValue)> = []
+        row.push(("action", ToonValue.Str(o.action.clone())))
+        row.push(("name", ToonValue.Str(o.name.clone())))
+        row.push(("repo", ToonValue.Str(o.repo.clone())))
+        row.push(("path", ToonValue.Str(o.path.clone())))
+        if has_eg {
+            row.push(("enabled_globally", opt_bool_value(o.enabled_globally)))
+        }
+        if has_conflict {
+            row.push(("global_conflict", ToonValue.Bool(o.global_conflict)))
+        }
+        rows.push(ToonValue.Object(row))
+    }
+    ToonValue.Array(rows)
+}
+
+priv fn any_enable_conflict(outcomes: Vec<skill_manager.results.EnableOutcome>) -> bool {
+    for o in outcomes {
+        if o.global_conflict {
+            return true
+        }
+    }
+    false
+}
+
+priv fn any_enable_action(outcomes: Vec<skill_manager.results.EnableOutcome>) -> bool {
+    for o in outcomes {
+        if o.action == "enabled" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn enable_summary(res: skill_manager.results.EnableResult) -> str {
+    let n: u64 = res.outcomes.len()
+    if n == 0 {
+        return "0 skills enabled"
+    }
+    let enabled: u64 = 0
+    let already: u64 = 0
+    for o in res.outcomes {
+        if o.action == "enabled" {
+            enabled += 1
+        } else if o.action == "already_enabled" {
+            already += 1
+        }
+    }
+    let head: str = count_label(n, "skill")
+    let out: str = "$head ($enabled enabled, $already already_enabled)"
+    if res.sync is .Some(s) {
+        let sync_text: str = sync_summary(s)
+        if sync_text != "nothing to sync" {
+            out.push("; ")
+            out.push(sync_text)
+        }
+    }
+    out
+}
+
+priv fn disable_outcomes_value(outcomes: Vec<skill_manager.results.DisableOutcome>) -> ToonValue {
+    if outcomes.is_empty() {
+        return ToonValue.Str("0 skills disabled")
+    }
+    let has_repo: bool = false
+    let has_path: bool = false
+    let has_removed: bool = false
+    let has_note: bool = false
+    for o in outcomes {
+        if o.repo.is_some() {
+            has_repo = true
+        }
+        if o.path.is_some() {
+            has_path = true
+        }
+        if o.link_removed.is_some() {
+            has_removed = true
+        }
+        if !o.link_note.is_empty() {
+            has_note = true
+        }
+    }
+    let rows: Vec<ToonValue> = []
+    for o in outcomes {
+        let row: Vec<(str, ToonValue)> = []
+        row.push(("action", ToonValue.Str(o.action.clone())))
+        row.push(("name", ToonValue.Str(o.name.clone())))
+        if has_repo {
+            row.push(("repo", opt_str_value(o.repo)))
+        }
+        if has_path {
+            row.push(("path", opt_str_value(o.path)))
+        }
+        if has_removed {
+            row.push(("link_removed", opt_bool_value(o.link_removed)))
+        }
+        if has_note {
+            row.push(("link_note", ToonValue.Str(o.link_note.clone())))
+        }
+        rows.push(ToonValue.Object(row))
+    }
+    ToonValue.Array(rows)
+}
+
+priv fn any_disable_action(outcomes: Vec<skill_manager.results.DisableOutcome>) -> bool {
+    for o in outcomes {
+        if o.action == "disabled" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn any_disable_kept(outcomes: Vec<skill_manager.results.DisableOutcome>) -> bool {
+    for o in outcomes {
+        if o.link_note.contains("kept") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn disable_summary(res: skill_manager.results.DisableResult) -> str {
+    let n: u64 = res.outcomes.len()
+    if n == 0 {
+        return "0 skills disabled"
+    }
+    let disabled: u64 = 0
+    let not_enabled: u64 = 0
+    let removed: u64 = 0
+    for o in res.outcomes {
+        if o.action == "disabled" {
+            disabled += 1
+        } else if o.action == "not_enabled" {
+            not_enabled += 1
+        }
+        if o.link_removed is .Some(v) && v {
+            removed += 1
+        }
+    }
+    let head: str = count_label(n, "skill")
+    let out: str = "$head ($disabled disabled, $not_enabled not_enabled)"
+    if removed > 0 {
+        let removed_label: str = count_label(removed, "link")
+        out.push(", $removed_label removed")
+    }
+    out
+}
+
+priv fn source_update_has_old(updates: Vec<skill_manager.results.SourceEnsured>) -> bool {
+    for u in updates {
+        if u.old_commit.is_some() {
+            return true
+        }
+    }
+    false
+}
+
+priv fn source_update_changed(updates: Vec<skill_manager.results.SourceEnsured>) -> bool {
+    for u in updates {
+        if u.action == "updated" || u.action == "cloned" {
+            return true
+        }
+    }
+    false
+}
+
+priv fn source_update_summary(res: skill_manager.results.SourceUpdateResult) -> str {
+    let n: u64 = res.updates.len()
+    if n == 0 {
+        return "0 sources updated"
+    }
+    let updated: u64 = 0
+    let uptodate: u64 = 0
+    let cloned: u64 = 0
+    for u in res.updates {
+        if u.action == "updated" {
+            updated += 1
+        } else if u.action == "up_to_date" {
+            uptodate += 1
+        } else if u.action == "cloned" {
+            cloned += 1
+        }
+    }
+    let detail: Vec<str> = []
+    if updated > 0 {
+        detail.push("updated $updated")
+    }
+    if uptodate > 0 {
+        detail.push("up_to_date $uptodate")
+    }
+    if cloned > 0 {
+        detail.push("cloned $cloned")
+    }
+    let head: str = count_label(n, "source")
+    if detail.is_empty() {
+        return head
+    }
+    let out: str = head
+    out.push(" (")
+    out.push(std.text.join(detail, ", "))
+    out.push(")")
+    out
+}
+
+priv fn available_zero_state(res: skill_manager.results.AvailableSkillsResult) -> str {
+    match res.repo_filter {
+        .Some(r) => "0 available skills in $r",
+        .None => "0 available skills",
+    }
+}
+
+priv fn available_summary(res: skill_manager.results.AvailableSkillsResult) -> str {
+    let n: u64 = res.skills.len()
+    let head: str = count_label(n, "available skill")
+    match res.repo_filter {
+        .Some(r) => "$head in $r",
+        .None => head.clone(),
+    }
+}

@@ -1,0 +1,622 @@
+namespace skill_manager.render
+
+priv fn pos(s: str, needle: str) -> u64 {
+    try {
+        s.find(needle)?
+    } catch {
+        std.NotFound { .. } => 999999u64
+    }
+}
+
+priv fn sample_list() -> skill_manager.results.ListResult {
+    let skills: Vec<skill_manager.results.SkillStatus> = [
+        skill_manager.results.SkillStatus {
+            name: "read",
+            repo: "tw93/Waza",
+            path: "skills/read",
+            link: "linked",
+            enabled_globally: .Some(false),
+        },
+        skill_manager.results.SkillStatus {
+            name: "研究技能",
+            repo: "mattpocock/skills",
+            path: "skills/engineering/domain-modeling",
+            link: "unlinked",
+            enabled_globally: .Some(true),
+            global_conflict: true,
+        },
+    ]
+    let sources: Vec<skill_manager.results.SourceRow> = [
+        skill_manager.results.SourceRow {
+            repo: "mattpocock/skills",
+            head8: "c55ee460",
+            status: "cached",
+        },
+        skill_manager.results.SourceRow {
+            repo: "tw93/Waza",
+            head8: "2d2784e2",
+            status: "cached",
+        },
+    ]
+    skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills: skills,
+        source_rows: sources,
+    }
+}
+
+priv fn doctor_fixture() -> skill_manager.results.DoctorResult {
+    let problems: Vec<skill_manager.results.DoctorProblem> = [
+        skill_manager.results.DoctorProblem {
+            code: "unlinked",
+            scope: "project",
+            message: "skill 'read' is not linked",
+            fix: "skill-manager sync",
+        },
+        skill_manager.results.DoctorProblem {
+            code: "unlinked",
+            scope: "project",
+            message: "skill 'research' is not linked",
+            fix: "skill-manager sync",
+        },
+        skill_manager.results.DoctorProblem {
+            code: "unlinked",
+            scope: "global",
+            message: "skill 'write' is not linked",
+            fix: "skill-manager sync",
+        },
+        skill_manager.results.DoctorProblem {
+            code: "orphan_link",
+            scope: "project",
+            message: "link 'gone' has no declaration",
+            fix: "remove the link",
+        },
+        skill_manager.results.DoctorProblem {
+            code: "orphan_link",
+            scope: "project",
+            message: "link 'stale' has no declaration",
+            fix: "repoint the source",
+        },
+        skill_manager.results.DoctorProblem {
+            code: "zeta",
+            scope: "cache",
+            message: "cached source 'x/y' is dirty",
+            fix: "",
+        },
+    ]
+    skill_manager.results.DoctorResult { problems: problems }
+}
+
+test "cell width handles ascii cjk combining and emoji" {
+    assert cell_width("") == 0u64
+    assert cell_width("abc") == 3u64
+    assert cell_width("研究") == 4u64
+    assert cell_width("e\u{301}") == 1u64
+    assert cell_width("😀") == 2u64
+}
+
+test "list encodes sections columns marks and legends" {
+    let out: str = format_list(sample_list(), false, 100u64)
+    assert !out.contains("\u{1b}")
+    assert out.contains("Sources\n╭")
+    assert out.contains("Skills\n╭")
+    assert out.contains("╭")
+    assert out.contains("┬")
+    assert out.contains("├")
+    assert out.contains("┼")
+    assert out.contains("╰")
+    assert out.contains("┴")
+    assert out.contains("│")
+    assert pos(out, "Sources") < pos(out, "Skills")
+    assert out.contains("repo              │ HEAD     │ status│")
+    assert out.contains("│mattpocock/skills │ c55ee460 │ cached│")
+    assert out.contains("name     │ status   │ global │ repo              │ path")
+    assert out.contains("│read     │ linked   │")
+    assert out.contains("│研究技能 │ unlinked │ ⚠      │ mattpocock/skills │ skills/engineering/domain-modeling│")
+    assert out.contains("⊕ = also enabled globally, same source   ·   ⚠ = enabled globally from a different source")
+    assert out.contains("skills/engineering/domain-modeling")
+}
+
+test "list color adds bold header status and mark styles" {
+    let out: str = format_list(sample_list(), true, 100u64)
+    assert out.contains("\u{1b}[1mSources\u{1b}[0m")
+    assert out.contains("\u{1b}[1mSkills\u{1b}[0m")
+    assert out.contains("\u{1b}[1;36mrepo")
+    assert out.contains("\u{1b}[1;36mname")
+    assert out.contains("\u{1b}[32mlinked")
+    assert out.contains("\u{1b}[32mcached")
+    assert out.contains("\u{1b}[33munlinked")
+    assert out.contains("\u{1b}[31m⚠")
+    assert out.contains("\u{1b}[2m⊕ = also enabled globally")
+    assert out.contains("\u{1b}[0m")
+}
+
+test "list benign overlap uses oplus and its own legend" {
+    let skills: Vec<skill_manager.results.SkillStatus> = [
+        skill_manager.results.SkillStatus {
+            name: "read",
+            repo: "tw93/Waza",
+            path: "skills/read",
+            link: "linked",
+            enabled_globally: .Some(true),
+        },
+    ]
+    let res = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills: skills,
+    }
+    let plain: str = format_list(res, false, 100u64)
+    assert plain.contains("⊕")
+    assert plain.contains("⊕ = also enabled globally, same source")
+    assert !plain.contains("⚠")
+    let colored: str = format_list(res, true, 100u64)
+    assert colored.contains("\u{1b}[36m⊕")
+
+    let quiet_skills: Vec<skill_manager.results.SkillStatus> = [
+        skill_manager.results.SkillStatus {
+            name: "read",
+            repo: "tw93/Waza",
+            path: "skills/read",
+            link: "linked",
+            enabled_globally: .Some(false),
+        },
+    ]
+    let quiet = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills: quiet_skills,
+    }
+    let quiet_out: str = format_list(quiet, false, 100u64)
+    assert !quiet_out.contains("also enabled globally")
+}
+
+test "list empty state is one sentence" {
+    let res = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+    }
+    assert format_list(res, false, 100u64) == "No skills enabled yet. Run 'skill-manager' for the board or 'skill-manager source available-skills' to discover skills.\n"
+}
+
+test "list folds wide column on narrow width without ellipsis" {
+    let wide: str = format_list(sample_list(), false, 100u64)
+    assert wide.contains("skills/engineering/domain-modeling")
+
+    let narrow: str = format_list(sample_list(), false, 77u64)
+    assert !narrow.contains("…")
+    assert narrow.contains("skills/engineering/domai")
+    assert narrow.contains("n-modeling")
+    assert narrow.contains("mattpocock/skills")
+
+    let tighter: str = format_list(sample_list(), false, 60u64)
+    assert !tighter.contains("…")
+    assert tighter.contains("mattpocock/skills")
+    assert tighter.contains("│read     │ linked   │")
+}
+
+test "doctor groups by code volume then name and collapses shared fixes" {
+    let out: str = format_doctor(doctor_fixture(), false, 100u64)
+    assert !out.contains("\u{1b}")
+    assert pos(out, "unlinked  (3)") < pos(out, "orphan_link  (2)")
+    assert pos(out, "orphan_link  (2)") < pos(out, "zeta  (1)")
+    assert out.contains("skill 'read' is not linked")
+    assert out.contains("link 'gone' has no declaration")
+    assert out.split("fix: skill-manager sync").len() == 2u64
+    assert out.contains("fix: skill-manager sync")
+    assert out.contains("remove the link")
+    assert out.contains("repoint the source")
+    assert !out.contains("fix: remove the link")
+    assert out.contains("│ fix")
+    assert !out.contains("fix: repoint the source")
+}
+
+test "doctor orders equal sized codes alphabetically and handles empty notes" {
+    let problems: Vec<skill_manager.results.DoctorProblem> = [
+        skill_manager.results.DoctorProblem {
+            code: "beta",
+            scope: "project",
+            message: "beta issue",
+            fix: "beta fix",
+        },
+        skill_manager.results.DoctorProblem {
+            code: "alpha",
+            scope: "project",
+            message: "alpha issue",
+            fix: "",
+        },
+    ]
+    let res = skill_manager.results.DoctorResult { problems: problems }
+    let out: str = format_doctor(res, false, 100u64)
+    assert pos(out, "alpha  (1)") < pos(out, "beta  (1)")
+    assert out.contains("alpha issue")
+    assert out.split("fix: beta fix").len() == 2u64
+    assert format_doctor(skill_manager.results.DoctorResult { problems: [] }, false, 100u64) == "No problems found.\n"
+}
+
+test "doctor color styles titles and dims shared fix note" {
+    let out: str = format_doctor(doctor_fixture(), true, 100u64)
+    assert out.contains("\u{1b}[1munlinked  (3)\u{1b}[0m")
+    assert out.contains("\u{1b}[1;36mscope")
+    assert out.contains("\u{1b}[2mfix: skill-manager sync\u{1b}[0m")
+}
+
+test "sync lists sources then links and abbreviates display paths" {
+    let sources: Vec<skill_manager.results.SourceEnsured> = [
+        skill_manager.results.SourceEnsured {
+            repo: "tw93/Waza",
+            commit: "22222222bbbb",
+            action: "updated",
+            old_commit: .Some("11111111aaaa"),
+        },
+        skill_manager.results.SourceEnsured {
+            repo: "a/b",
+            commit: "33333333cccc",
+            action: "up_to_date",
+        },
+    ]
+    let links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone {
+            name: "read",
+            action: "created",
+            target: .Some("/proj/.agents/skills/read"),
+        },
+        skill_manager.results.LinkDone {
+            name: "home",
+            action: "exists",
+            target: .Some("/home/u/.agents/skills/home"),
+        },
+        skill_manager.results.LinkDone {
+            name: "gone",
+            action: "removed",
+        },
+    ]
+    let res = skill_manager.results.SyncResult {
+        scope: "project",
+        sources: sources,
+        links: links,
+    }
+    let out: str = format_sync(res, "/proj", "/home/u", false)
+    assert out.contains("  ✓  tw93/Waza  updated         11111111 → 22222222\n")
+    assert out.contains("  ✓  a/b        up-to-date      33333333\n")
+    assert out.contains("  ✓  read       linked          .agents/skills/read\n")
+    assert out.contains("  ✓  home       already linked  ~/.agents/skills/home\n")
+    assert pos(out, "tw93/Waza") < pos(out, ".agents/skills/read")
+    assert format_sync(skill_manager.results.SyncResult { scope: "project" }, "/proj", "/home/u", false) == "Nothing to sync.\n"
+
+    let colored: str = format_sync(res, "/proj", "/home/u", true)
+    assert colored.contains("\u{1b}[32m✓")
+    assert colored.contains("\u{1b}[2m11111111 → 22222222")
+    assert colored.contains("\u{1b}[2m.agents/skills/read")
+}
+
+test "enable renders outcomes legend and sync" {
+    let outcomes: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: "read",
+            repo: "tw93/Waza",
+            path: "skills/read",
+            enabled_globally: .Some(true),
+        },
+        skill_manager.results.EnableOutcome {
+            action: "already_enabled",
+            name: "old",
+            repo: "r/r",
+            path: "p",
+            enabled_globally: .Some(false),
+        },
+    ]
+    let links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone {
+            name: "read",
+            action: "created",
+            target: .Some("/proj/.agents/skills/read"),
+        },
+    ]
+    let res = skill_manager.results.EnableResult {
+        scope: "project",
+        outcomes: outcomes,
+        sync: .Some(skill_manager.results.SyncResult {
+            scope: "project",
+            links: links,
+        }),
+    }
+    let out: str = format_enable(res, "/proj", "/home/u", false)
+    assert out.contains("  ✓  read  enabled")
+    assert out.contains("tw93/Waza:skills/read")
+    assert out.contains("  ⊕\n")
+    assert out.contains("  ·  old")
+    assert out.contains("already enabled")
+    assert out.contains("r/r:p")
+    assert out.contains("⊕ = also enabled globally, same source")
+    assert !out.contains("different source")
+    assert out.contains("  ✓  tw93/Waza") == false
+    assert out.contains("  ✓  read  linked  .agents/skills/read")
+    assert out.contains("Nothing to enable.") == false
+
+    let colored: str = format_enable(res, "/proj", "/home/u", true)
+    assert colored.contains("\u{1b}[32m✓")
+    assert colored.contains("\u{1b}[2m·")
+    assert colored.contains("\u{1b}[36m⊕")
+    assert colored.contains("\u{1b}[2m⊕ = also enabled globally")
+
+    let conflict_outcomes: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: "read",
+            repo: "r/r",
+            path: "p",
+            enabled_globally: .Some(true),
+            global_conflict: true,
+        },
+    ]
+    let conflict = skill_manager.results.EnableResult {
+        scope: "project",
+        outcomes: conflict_outcomes,
+    }
+    let conflict_plain: str = format_enable(conflict, "/proj", "/home/u", false)
+    assert conflict_plain.contains("⚠")
+    assert conflict_plain.contains("⚠ = enabled globally from a different source")
+    let conflict_color: str = format_enable(conflict, "/proj", "/home/u", true)
+    assert conflict_color.contains("\u{1b}[31m⚠")
+
+    assert format_enable(skill_manager.results.EnableResult { scope: "project" }, "/proj", "/home/u", false) == "Nothing to enable.\n"
+}
+
+test "disable renders cjk aligned outcomes and dotted no-ops" {
+    let outcomes: Vec<skill_manager.results.DisableOutcome> = [
+        skill_manager.results.DisableOutcome {
+            action: "disabled",
+            name: "研究",
+            repo: .Some("tw93/Waza"),
+            path: .Some("skills/研究"),
+            link_note: "a",
+        },
+        skill_manager.results.DisableOutcome {
+            action: "not_enabled",
+            name: "read",
+            link_note: "",
+        },
+    ]
+    let res = skill_manager.results.DisableResult {
+        scope: "project",
+        outcomes: outcomes,
+    }
+    let out: str = format_disable(res, false)
+    assert out == "  ✓  研究  disabled     a\n  ·  read  not enabled\n"
+    let colored: str = format_disable(res, true)
+    assert colored.contains("\u{1b}[32m✓")
+    assert colored.contains("\u{1b}[2m·")
+    assert colored.contains("\u{1b}[2ma\u{1b}[0m")
+    assert format_disable(skill_manager.results.DisableResult { scope: "project" }, false) == "Nothing to disable.\n"
+}
+
+test "board renders committed changes then sync" {
+    let disabled: Vec<skill_manager.results.DisableOutcome> = [
+        skill_manager.results.DisableOutcome {
+            action: "disabled",
+            name: "old",
+            link_note: "removed",
+        },
+    ]
+    let enabled: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: "new",
+            repo: "r/r",
+            path: "skills/new",
+            enabled_globally: .Some(false),
+        },
+    ]
+    let links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone {
+            name: "new",
+            action: "created",
+            target: .Some("/home/u/.agents/skills/new"),
+        },
+    ]
+    let res = skill_manager.results.BoardResult {
+        scope: "project",
+        disabled: disabled,
+        enabled: enabled,
+        sync: .Some(skill_manager.results.SyncResult {
+            scope: "project",
+            links: links,
+        }),
+    }
+    let out: str = format_board(res, "/proj", "/home/u", false)
+    assert out == "  ✓  old  disabled  removed\n  ✓  new  enabled   r/r:skills/new\n  ✓  new  linked  ~/.agents/skills/new\n"
+    assert format_board(skill_manager.results.BoardResult { scope: "project" }, "/proj", "/home/u", false) == "No changes.\n"
+
+    let conflict_enabled: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: "new",
+            repo: "r/r",
+            path: "p",
+            enabled_globally: .Some(true),
+            global_conflict: true,
+        },
+    ]
+    let conflict = skill_manager.results.BoardResult {
+        scope: "project",
+        enabled: conflict_enabled,
+    }
+    let conflict_out: str = format_board(conflict, "/proj", "/home/u", false)
+    assert conflict_out.contains("  ⚠\n")
+    assert conflict_out.contains("different source")
+}
+
+test "source list columns and empty state" {
+    let sources: Vec<skill_manager.results.SourceStatus> = [
+        skill_manager.results.SourceStatus {
+            repo: "tw93/Waza",
+            commit: "2d2784e2abcdef",
+            url: "https://github.com/tw93/Waza",
+            cached: true,
+        },
+        skill_manager.results.SourceStatus {
+            repo: "x/y",
+            commit: "",
+            url: "file:///tmp/x",
+            cached: false,
+        },
+    ]
+    let res = skill_manager.results.SourceListResult { sources: sources }
+    let out: str = format_source_list(res, false, 100u64)
+    assert !out.contains("\u{1b}")
+    assert out.contains("registered sources\n")
+    assert out.contains("repo")
+    assert out.contains("HEAD")
+    assert out.contains("status")
+    assert out.contains("url")
+    assert out.contains("2d2784e2")
+    assert out.contains("-")
+    assert out.contains("cached")
+    assert out.contains("missing")
+    assert out.contains("https://github.com/tw93/Waza")
+    assert out.contains("file:///tmp/x")
+    assert pos(out, "repo") < pos(out, "HEAD")
+    assert pos(out, "HEAD") < pos(out, "status")
+    assert pos(out, "status") < pos(out, "url")
+
+    let colored: str = format_source_list(res, true, 100u64)
+    assert colored.contains("\u{1b}[32mcached")
+    assert colored.contains("\u{1b}[33mmissing")
+    assert colored.contains("\u{1b}[2mhttps://github.com/tw93/Waza")
+    assert format_source_list(skill_manager.results.SourceListResult { sources: [] }, false, 100u64) == "No sources registered (use 'source add' first)\n"
+}
+
+test "source add remove and update render single and streaming lines" {
+    let added = skill_manager.results.SourceAddResult {
+        action: "added",
+        repo: "tw93/Waza",
+        commit: "2d2784e2ffffffff",
+    }
+    assert format_source_add(added, false) == "  ✓  tw93/Waza  added  2d2784e2\n"
+    let added_color: str = format_source_add(added, true)
+    assert added_color.contains("\u{1b}[32m✓")
+    assert added_color.contains("\u{1b}[2m2d2784e2")
+
+    let exists = skill_manager.results.SourceAddResult {
+        action: "already_exists",
+        repo: "tw93/Waza",
+        commit: "c55ee460abc",
+    }
+    let exists_color: str = format_source_add(exists, true)
+    assert exists_color.contains("\u{1b}[2m·")
+    assert format_source_add(exists, false) == "  ·  tw93/Waza  already exists  c55ee460\n"
+
+    let removed = skill_manager.results.SourceRemoveResult {
+        action: "removed",
+        repo: "tw93/Waza",
+    }
+    assert format_source_remove(removed, false) == "  ✓  tw93/Waza  removed\n"
+    assert format_source_remove(removed, true).contains("\u{1b}[32m✓")
+
+    assert format_source_update(skill_manager.results.SourceUpdateResult { updates: [] }, false) == "No sources registered (use 'source add' first)\n"
+    let updates: Vec<skill_manager.results.SourceEnsured> = [
+        skill_manager.results.SourceEnsured {
+            repo: "tw93/Waza",
+            commit: "22222222bbbb",
+            action: "updated",
+            old_commit: .Some("11111111aaaa"),
+        },
+        skill_manager.results.SourceEnsured {
+            repo: "a/b",
+            commit: "33333333cccc",
+            action: "cloned",
+        },
+    ]
+    let update_res = skill_manager.results.SourceUpdateResult { updates: updates }
+    let out: str = format_source_update(update_res, false)
+    assert out == "  ✓  tw93/Waza  updated  11111111 → 22222222\n  ✓  a/b        cloned   33333333\n"
+}
+
+test "available skills groups by repo sorted and renders empty state" {
+    let skills: Vec<skill_manager.results.AvailableSkillItem> = [
+        skill_manager.results.AvailableSkillItem {
+            name: "zeta",
+            repo: "z/repo",
+            path: "skills/zeta",
+        },
+        skill_manager.results.AvailableSkillItem {
+            name: "beta",
+            repo: "a/repo",
+            path: "skills/beta",
+        },
+        skill_manager.results.AvailableSkillItem {
+            name: "alpha",
+            repo: "a/repo",
+            path: "skills/alpha",
+        },
+    ]
+    let res = skill_manager.results.AvailableSkillsResult { skills: skills }
+    let out: str = format_available_skills(res, false, 100u64)
+    assert out.contains("a/repo  (2)")
+    assert out.contains("z/repo  (1)")
+    assert pos(out, "a/repo  (2)") < pos(out, "z/repo  (1)")
+    assert pos(out, "│beta  │ skills/beta │") < pos(out, "│alpha │ skills/alpha│")
+    assert out.contains("zeta")
+    let colored: str = format_available_skills(res, true, 100u64)
+    assert colored.contains("\u{1b}[1ma/repo  (2)\u{1b}[0m")
+    assert format_available_skills(skill_manager.results.AvailableSkillsResult { skills: [] }, false, 100u64) == "No skills found in cached sources.\n"
+}
+
+test "error and warning line messages color prefixes" {
+    assert format_error("boom", false) == "✗  Error: boom\n"
+    assert format_error("boom", true) == "\u{1b}[31m✗  \u{1b}[0m\u{1b}[31mError:\u{1b}[0m boom\n"
+    assert format_warning("careful", false) == "Warning: careful\n"
+    assert format_warning("careful", true) == "\u{1b}[33mWarning:\u{1b}[0m careful\n"
+}
+
+test "progress begin fixes widths without starting when disabled" {
+    let p = Progress.new(true, false)
+    assert p.enabled
+    assert !p.color
+    assert p.counted == 0u64
+    assert p.total == 0u64
+    assert p.label_width == 0u64
+    assert p.action_width == 0u64
+    assert !p.live_active
+    let labels: Vec<str> = ["read", "研究"]
+    let actions: Vec<str> = ["linked", "already linked"]
+    p.begin(labels, actions)
+    assert p.counted == 0u64
+    assert p.total == 2u64
+    assert p.label_width == 4u64
+    assert p.action_width == 14u64
+    assert !p.live_active
+}
+
+test "use_color honors tty no_color and dumb term" {
+    provide { std.sys.Env.Test } {
+        assert !use_color(false)
+        assert use_color(true)
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert !use_color(true)
+        std.sys.Env.Test.set("NO_COLOR", "")
+        assert use_color(true)
+        std.sys.Env.Test.set("TERM", "dumb")
+        assert !use_color(true)
+        std.sys.Env.Test.set("TERM", "xterm-256color")
+        assert use_color(true)
+    }
+}
+
+test "terminal width reads columns with floor and fallback" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("COLUMNS", "120")
+        assert terminal_width() == 120u64
+        std.sys.Env.Test.set("COLUMNS", "20")
+        assert terminal_width() == 20u64
+        std.sys.Env.Test.set("COLUMNS", "19")
+        assert terminal_width() == 80u64
+        std.sys.Env.Test.set("COLUMNS", "abc")
+        assert terminal_width() == 80u64
+        std.sys.Env.Test.unset("COLUMNS")
+        assert terminal_width() == 80u64
+    }
+}

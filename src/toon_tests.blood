@@ -1,0 +1,541 @@
+namespace skill_manager.toon
+
+test "primitives quote and escape boundaries" {
+    assert encode(ToonValue.Null) == "null"
+    assert encode(ToonValue.Bool(true)) == "true"
+    assert encode(ToonValue.Bool(false)) == "false"
+    assert encode(ToonValue.Int(-42)) == "-42"
+    assert encode(ToonValue.Uint(42)) == "42"
+    assert encode(ToonValue.Str("")) == "\"\""
+    assert encode(ToonValue.Str("true")) == "\"true\""
+    assert encode(ToonValue.Str("false")) == "\"false\""
+    assert encode(ToonValue.Str("null")) == "\"null\""
+    assert encode(ToonValue.Str("True")) == "True"
+    assert encode(ToonValue.Str("42")) == "\"42\""
+    assert encode(ToonValue.Str("-3.14")) == "\"-3.14\""
+    assert encode(ToonValue.Str("1e-6")) == "\"1e-6\""
+    assert encode(ToonValue.Str("1E+6")) == "\"1E+6\""
+    assert encode(ToonValue.Str("05")) == "\"05\""
+    assert encode(ToonValue.Str("Alice Smith")) == "Alice Smith"
+    assert encode(ToonValue.Str("  lead")) == "\"  lead\""
+    assert encode(ToonValue.Str("trail ")) == "\"trail \""
+    assert encode(ToonValue.Str("a:b")) == "\"a:b\""
+    assert encode(ToonValue.Str("a\"b")) == "\"a\\\"b\""
+    assert encode(ToonValue.Str("a\\b")) == "\"a\\\\b\""
+    assert encode(ToonValue.Str("a[b")) == "\"a[b\""
+    assert encode(ToonValue.Str("a]b")) == "\"a]b\""
+    assert encode(ToonValue.Str("a{b")) == "\"a{b\""
+    assert encode(ToonValue.Str("a}b")) == "\"a}b\""
+    assert encode(ToonValue.Str("a,b")) == "\"a,b\""
+    assert encode(ToonValue.Str("-dash")) == "\"-dash\""
+    assert encode(ToonValue.Str("#hash")) == "\"#hash\""
+    assert encode(ToonValue.Str("雪")) == "雪"
+    assert encode(ToonValue.Str("a\nb")) == "\"a\\nb\""
+    assert encode(ToonValue.Str("a\rb")) == "\"a\\rb\""
+    assert encode(ToonValue.Str("a\tb")) == "\"a\\tb\""
+    let ctrl1: str = std.text.from_scalar(1)
+    assert encode(ToonValue.Str(ctrl1)) == "\"\\u0001\""
+    let ctrl31: str = std.text.from_scalar(31)
+    assert encode(ToonValue.Str(ctrl31.clone())) == "\"\\u001f\""
+    let mixed: str = "a\"b\\c\nd\re\tf"
+    mixed.push(ctrl31)
+    mixed.push("b")
+    assert encode(ToonValue.Str(mixed)) == "\"a\\\"b\\\\c\\nd\\re\\tf\\u001fb\""
+}
+
+test "keys are quoted only when invalid" {
+    let entries: Vec<(str, ToonValue)> = [
+        ("ok_key", ToonValue.Str("x")),
+        ("a-b", ToonValue.Str("y")),
+        ("1bad", ToonValue.Str("z")),
+        ("a.b", ToonValue.Str("w")),
+        ("", ToonValue.Str("v")),
+    ]
+    assert encode(ToonValue.Object(entries)) == "ok_key: x\n\"a-b\": y\n\"1bad\": z\na.b: w\n\"\": v"
+}
+
+test "objects and arrays encode to tables and lists" {
+    assert encode(ToonValue.Object([])) == ""
+    assert encode(ToonValue.Array([])) == "[]"
+    let empty_arr: Vec<(str, ToonValue)> = [("items", ToonValue.Array([]))]
+    assert encode(ToonValue.Object(empty_arr)) == "items: []"
+    let empty_obj: Vec<(str, ToonValue)> = [("meta", ToonValue.Object([]))]
+    assert encode(ToonValue.Object(empty_obj)) == "meta:"
+    let nested: Vec<(str, ToonValue)> = [("outer", ToonValue.Object([("inner", ToonValue.Uint(1))]))]
+    assert encode(ToonValue.Object(nested)) == "outer:\n  inner: 1"
+    let nums: Vec<(str, ToonValue)> = [("nums", ToonValue.Array([ToonValue.Uint(1), ToonValue.Uint(2), ToonValue.Uint(3)]))]
+    assert encode(ToonValue.Object(nums)) == "nums[3]: 1,2,3"
+    let mixed_prims: Vec<(str, ToonValue)> = [("v", ToonValue.Array([ToonValue.Null, ToonValue.Bool(true), ToonValue.Str("a"), ToonValue.Str("true")]))]
+    assert encode(ToonValue.Object(mixed_prims)) == "v[4]: null,true,a,\"true\""
+    let users_rows: Vec<ToonValue> = [
+        ToonValue.Object([("id", ToonValue.Uint(1)), ("name", ToonValue.Str("Alice")), ("role", ToonValue.Str("admin"))]),
+        ToonValue.Object([("id", ToonValue.Uint(2)), ("name", ToonValue.Str("Bob")), ("role", ToonValue.Str("user"))]),
+    ]
+    let users: Vec<(str, ToonValue)> = [("users", ToonValue.Array(users_rows))]
+    assert encode(ToonValue.Object(users)) == "users[2]{id,name,role}:\n  1,Alice,admin\n  2,Bob,user"
+    let quoted_keys_rows: Vec<ToonValue> = [
+        ToonValue.Object([("first-name", ToonValue.Str("a")), ("ok", ToonValue.Str("b"))]),
+    ]
+    let quoted_keys: Vec<(str, ToonValue)> = [("rows", ToonValue.Array(quoted_keys_rows))]
+    assert encode(ToonValue.Object(quoted_keys)) == "rows[1]{\"first-name\",ok}:\n  a,b"
+    let mixed_objs_rows: Vec<ToonValue> = [
+        ToonValue.Object([("a", ToonValue.Uint(1))]),
+        ToonValue.Object([("b", ToonValue.Uint(2))]),
+    ]
+    let mixed_objs: Vec<(str, ToonValue)> = [("items", ToonValue.Array(mixed_objs_rows))]
+    assert encode(ToonValue.Object(mixed_objs)) == "items[2]:\n  - a: 1\n  - b: 2"
+    let mixed_list_rows: Vec<ToonValue> = [
+        ToonValue.Str("x"),
+        ToonValue.Object([("a", ToonValue.Uint(1))]),
+    ]
+    let mixed_list: Vec<(str, ToonValue)> = [("items", ToonValue.Array(mixed_list_rows))]
+    assert encode(ToonValue.Object(mixed_list)) == "items[2]:\n  - x\n  - a: 1"
+    let two_fields_rows: Vec<ToonValue> = [
+        ToonValue.Object([("a", ToonValue.Uint(1)), ("b", ToonValue.Uint(2))]),
+    ]
+    let two_fields: Vec<(str, ToonValue)> = [("items", ToonValue.Array(two_fields_rows))]
+    assert encode(ToonValue.Object(two_fields)) == "items[1]{a,b}:\n  1,2"
+    let nested_field_rows: Vec<ToonValue> = [
+        ToonValue.Object([("a", ToonValue.Uint(1)), ("b", ToonValue.Array([ToonValue.Uint(1), ToonValue.Uint(2)]))]),
+    ]
+    let nested_field: Vec<(str, ToonValue)> = [("rows", ToonValue.Array(nested_field_rows))]
+    assert encode(ToonValue.Object(nested_field)) == "rows[1]:\n  - a: 1\n    b[2]: 1,2"
+    let matrix_items: Vec<ToonValue> = [
+        ToonValue.Array([ToonValue.Uint(1), ToonValue.Uint(2)]),
+        ToonValue.Array([ToonValue.Uint(3)]),
+    ]
+    let matrix: Vec<(str, ToonValue)> = [("matrix", ToonValue.Array(matrix_items))]
+    assert encode(ToonValue.Object(matrix)) == "matrix[2]:\n  - [2]: 1,2\n  - [1]: 3"
+    let tags_rows: Vec<ToonValue> = [
+        ToonValue.Object([("tags", ToonValue.Array([ToonValue.Str("a"), ToonValue.Str("b")])), ("name", ToonValue.Str("x"))]),
+    ]
+    let tags: Vec<(str, ToonValue)> = [("items", ToonValue.Array(tags_rows))]
+    assert encode(ToonValue.Object(tags)) == "items[1]:\n  - tags[2]: a,b\n    name: x"
+    let nested_table_rows: Vec<ToonValue> = [
+        ToonValue.Object([
+            ("items", ToonValue.Array([
+                ToonValue.Object([("id", ToonValue.Uint(1))]),
+                ToonValue.Object([("id", ToonValue.Uint(2))]),
+            ])),
+            ("name", ToonValue.Str("x")),
+        ]),
+    ]
+    let nested_table: Vec<(str, ToonValue)> = [("rows", ToonValue.Array(nested_table_rows))]
+    assert encode(ToonValue.Object(nested_table)) == "rows[1]:\n  - items[2]{id}:\n      1\n      2\n    name: x"
+    let empty_item_rows: Vec<ToonValue> = [ToonValue.Object([]), ToonValue.Str("x")]
+    let empty_item: Vec<(str, ToonValue)> = [("items", ToonValue.Array(empty_item_rows))]
+    assert encode(ToonValue.Object(empty_item)) == "items[2]:\n  -\n  - x"
+}
+
+test "truncate_text respects utf8 boundaries and full flag" {
+    let (short, short_trunc): (str, bool) = truncate_text("hello", 500, false)
+    assert short == "hello" && !short_trunc
+    let (full_text, full_trunc): (str, bool) = truncate_text("hello", 500, true)
+    assert full_text == "hello" && !full_trunc
+    let (cut, was_cut): (str, bool) = truncate_text("雪雪雪雪", 2, false)
+    assert was_cut
+    assert cut == "雪雪 ... (truncated, 4 chars total)"
+    let (zero, zero_cut): (str, bool) = truncate_text("abcdef", 0, false)
+    assert zero_cut
+    assert zero == " ... (truncated, 6 chars total)"
+    let long: str = std.text.repeat("a", 600)
+    let (long_cut, long_was_cut): (str, bool) = truncate_text(long, 500, false)
+    assert long_was_cut
+    assert long_cut.starts_with(std.text.repeat("a", 500))
+    assert long_cut.ends_with(" ... (truncated, 600 chars total)")
+    let (long_full, long_full_cut): (str, bool) = truncate_text(long, 500, true)
+    assert !long_full_cut && long_full == long
+}
+
+test "encode_error emits error code and optional help" {
+    let err = skill_manager.results.AppError {
+        code: "usage_error",
+        message: "unknown flag --wat",
+        help: ["Run `skill-manager sync --help`", "skill-manager --help"],
+    }
+    assert encode_error(err) == "error: unknown flag --wat\ncode: usage_error\nhelp[2]: Run `skill-manager sync --help`,skill-manager --help"
+    let plain = skill_manager.results.AppError { code: "not_found", message: "missing" }
+    let out: str = encode_error(plain)
+    assert out == "error: missing\ncode: not_found"
+    assert !out.contains("help[")
+}
+
+test "encode_home healthy and zero states" {
+    let skill = skill_manager.results.SkillStatus {
+        name: "alpha",
+        repo: "acme/x",
+        path: "skills/alpha",
+        link: "linked",
+        target: "/cache/acme/x/skills/alpha",
+    }
+    let skills: Vec<skill_manager.results.SkillStatus> = [skill]
+    let list = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills,
+    }
+    let home = skill_manager.results.HomeResult {
+        bin: "skill-manager",
+        description: "Manage agent skills",
+        list,
+        registered_sources: 1,
+        cached_sources: 1,
+    }
+    let out: str = encode_home(home, .None, false)
+    assert out == "bin: skill-manager\ndescription: Manage agent skills\nscope: project\nsummary: \"1 skill (linked 1, broken 0, external 0, unlinked 0), 1 of 1 sources cached\"\nskills[1]{name,link,repo,path}:\n  alpha,linked,acme/x,skills/alpha\nhelp[2]: skill-manager doctor,skill-manager enable <owner/repo> <name>"
+    let zero_list = skill_manager.results.ListResult {
+        scope: "global",
+        decl_file: "~/.skill-manager.json",
+        skills: [],
+    }
+    let zero_home = skill_manager.results.HomeResult {
+        bin: "skill-manager",
+        description: "Manage agent skills",
+        list: zero_list,
+        registered_sources: 0,
+        cached_sources: 0,
+    }
+    let zero_out: str = encode_home(zero_home, .None, false)
+    assert zero_out == "bin: skill-manager\ndescription: Manage agent skills\nscope: global\nsummary: \"0 skills (linked 0, broken 0, external 0, unlinked 0), 0 of 0 sources cached\"\nskills: 0 skills declared in ~/.skill-manager.json\nhelp[2]: skill-manager --global source available-skills,skill-manager --global enable <owner/repo> <name>"
+}
+
+test "encode_list fields warnings and sync help" {
+    let s1 = skill_manager.results.SkillStatus {
+        name: "beta",
+        repo: "acme/x",
+        path: "skills/beta",
+        link: "broken",
+        target: "/cache/acme/x/skills/beta",
+        enabled_globally: .Some(false),
+        global_conflict: true,
+    }
+    let s2 = skill_manager.results.SkillStatus {
+        name: "gamma",
+        repo: "acme/y",
+        path: "skills/gamma",
+        link: "unlinked",
+    }
+    let skills: Vec<skill_manager.results.SkillStatus> = [s1, s2]
+    let warnings: Vec<skill_manager.results.WarningItem> = [
+        skill_manager.results.WarningItem { code: "global_config_error", message: "bad global config" },
+    ]
+    let list = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills,
+        warnings,
+    }
+    let fields: Vec<str> = ["name", "link", "target", "enabled_globally", "global_conflict"]
+    let out: str = encode_list(list, .Some(fields), false)
+    assert out == "scope: project\nsummary: \"2 skills (linked 0, broken 1, external 0, unlinked 1), 0 sources cached\"\nskills[2]{name,link,target,enabled_globally,global_conflict}:\n  beta,broken,/cache/acme/x/skills/beta,false,true\n  gamma,unlinked,\"\",null,false\nwarnings[1]{code,message}:\n  global_config_error,bad global config\nhelp[3]: skill-manager sync,skill-manager doctor,skill-manager enable <owner/repo> <name>"
+    assert !out.contains("bin:")
+    assert !out.contains("description:")
+    let long_warning: str = std.text.repeat("w", 600)
+    let warn2: Vec<skill_manager.results.WarningItem> = [
+        skill_manager.results.WarningItem { code: "global_config_error", message: long_warning },
+    ]
+    let zero_with_warning = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills: [],
+        warnings: warn2,
+    }
+    let truncated: str = encode_list(zero_with_warning, .None, false)
+    assert truncated.contains("(truncated, 600 chars total)")
+    assert truncated.contains("Run `skill-manager doctor --full` to see full messages")
+    assert truncated.contains("skills: 0 skills declared in .skill-manager.json")
+    let long_warning_2: str = std.text.repeat("w", 600)
+    let warn3: Vec<skill_manager.results.WarningItem> = [
+        skill_manager.results.WarningItem { code: "global_config_error", message: long_warning_2 },
+    ]
+    let zero_with_warning_2 = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        skills: [],
+        warnings: warn3,
+    }
+    let full_out: str = encode_list(zero_with_warning_2, .None, true)
+    assert !full_out.contains("truncated")
+    assert !full_out.contains("--full")
+}
+
+test "encode_doctor zero truncated and optional columns" {
+    let zero = skill_manager.results.DoctorResult { problems: [] }
+    assert encode_doctor(zero, false) == "summary: 0 problems found\nproblems: 0 problems found"
+    let p1 = skill_manager.results.DoctorProblem {
+        code: "broken_link",
+        scope: "project",
+        message: "link broken",
+        fix: "skill-manager sync",
+        name: .Some("alpha"),
+        repo: .Some("acme/x"),
+        path: .Some("skills/alpha"),
+    }
+    let p2 = skill_manager.results.DoctorProblem {
+        code: "broken_link",
+        scope: "project",
+        message: "link broken 2",
+        fix: "skill-manager sync",
+    }
+    let p3 = skill_manager.results.DoctorProblem {
+        code: "unlinked",
+        scope: "project",
+        message: "not linked",
+        fix: "skill-manager sync",
+    }
+    let problems: Vec<skill_manager.results.DoctorProblem> = [p1, p2, p3]
+    let out: str = encode_doctor(skill_manager.results.DoctorResult { problems }, false)
+    assert out == "summary: \"3 problems (broken_link: 2, unlinked: 1)\"\nproblems[3]{code,scope,message,fix,name,repo,path}:\n  broken_link,project,link broken,skill-manager sync,alpha,acme/x,skills/alpha\n  broken_link,project,link broken 2,skill-manager sync,null,null,null\n  unlinked,project,not linked,skill-manager sync,null,null,null"
+    let long_msg: str = std.text.repeat("x", 600)
+    let p4 = skill_manager.results.DoctorProblem {
+        code: "cache_dirty",
+        scope: "cache",
+        message: long_msg,
+        fix: "git stash",
+    }
+    let cut_out: str = encode_doctor(skill_manager.results.DoctorResult { problems: [p4] }, false)
+    assert cut_out.contains("(truncated, 600 chars total)")
+    assert cut_out.contains("help[1]: Run `skill-manager doctor --full` to see full messages")
+    let long_msg_2: str = std.text.repeat("x", 600)
+    let p5 = skill_manager.results.DoctorProblem {
+        code: "cache_dirty",
+        scope: "cache",
+        message: long_msg_2,
+        fix: "git stash",
+    }
+    let full_out: str = encode_doctor(skill_manager.results.DoctorResult { problems: [p5] }, true)
+    assert !full_out.contains("truncated")
+    assert !full_out.contains("help[")
+}
+
+test "encode_source_list zero and custom fields" {
+    let empty = skill_manager.results.SourceListResult { sources: [] }
+    assert encode_source_list(empty, .None) == "summary: 0 sources registered\nsources: 0 sources registered\nhelp[1]: skill-manager source add <owner/repo>"
+    let srcs: Vec<skill_manager.results.SourceStatus> = [
+        skill_manager.results.SourceStatus {
+            repo: "acme/x",
+            commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            url: "https://github.com/acme/x.git",
+            cached: true,
+        },
+        skill_manager.results.SourceStatus {
+            repo: "acme/y",
+            commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            url: "https://github.com/acme/y.git",
+            cached: false,
+        },
+    ]
+    let res = skill_manager.results.SourceListResult { sources: srcs }
+    let out: str = encode_source_list(res, .None)
+    assert out == "summary: \"2 sources (1 cached, 1 not cached)\"\nsources[2]{repo,commit,cached}:\n  acme/x,aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,true\n  acme/y,bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,false\nhelp[2]: skill-manager source update,skill-manager source available-skills"
+    let srcs2: Vec<skill_manager.results.SourceStatus> = [
+        skill_manager.results.SourceStatus {
+            repo: "acme/x",
+            commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            url: "https://github.com/acme/x.git",
+            cached: true,
+        },
+    ]
+    let res2 = skill_manager.results.SourceListResult { sources: srcs2 }
+    let fields: Vec<str> = ["repo", "url", "cached"]
+    let out2: str = encode_source_list(res2, .Some(fields))
+    assert out2.contains("sources[1]{repo,url,cached}:")
+    assert out2.contains("acme/x,\"https://github.com/acme/x.git\",true")
+}
+
+test "encode_source_add remove and update" {
+    let added = skill_manager.results.SourceAddResult {
+        action: "added",
+        repo: "acme/x",
+        commit: "0123456789abcdef0123456789abcdef01234567",
+    }
+    let out: str = encode_source_add(added)
+    assert out == "action: added\nrepo: acme/x\ncommit: 0123456789abcdef0123456789abcdef01234567\nsummary: added acme/x at 01234567\nhelp[1]: skill-manager source available-skills <owner/repo>"
+    let exists = skill_manager.results.SourceAddResult {
+        action: "already_exists",
+        repo: "acme/x",
+        commit: "0123456789abcdef0123456789abcdef01234567",
+    }
+    let exists_out: str = encode_source_add(exists)
+    assert exists_out.contains("summary: \"already_exists: acme/x at 01234567\"")
+    let removed = skill_manager.results.SourceRemoveResult { action: "removed", repo: "acme/x" }
+    let remove_out: str = encode_source_remove(removed)
+    assert remove_out == "action: removed\nrepo: acme/x\nsummary: removed acme/x"
+    assert !remove_out.contains("help[")
+    let scopes: Vec<str> = ["project", "global"]
+    let removed_ref = skill_manager.results.SourceRemoveResult {
+        action: "removed",
+        repo: "acme/x",
+        referenced_scopes: scopes,
+    }
+    let remove_ref_out: str = encode_source_remove(removed_ref)
+    assert remove_ref_out == "action: removed\nrepo: acme/x\nreferenced_scopes[2]: project,global\nsummary: \"removed acme/x; still referenced by project, global\"\nhelp[2]: skill-manager source add <owner/repo>,skill-manager doctor"
+    let empty_update = skill_manager.results.SourceUpdateResult { updates: [] }
+    assert encode_source_update(empty_update) == "summary: 0 sources updated\nupdates: 0 sources registered\nhelp[1]: skill-manager source add <owner/repo>"
+    let updates: Vec<skill_manager.results.SourceEnsured> = [
+        skill_manager.results.SourceEnsured {
+            repo: "acme/x",
+            commit: "new123",
+            action: "updated",
+            old_commit: .Some("old456"),
+        },
+        skill_manager.results.SourceEnsured {
+            repo: "acme/y",
+            commit: "same789",
+            action: "up_to_date",
+        },
+    ]
+    let update_out: str = encode_source_update(skill_manager.results.SourceUpdateResult { updates })
+    assert update_out == "summary: \"2 sources (updated 1, up_to_date 1)\"\nupdates[2]{repo,commit,action,old_commit}:\n  acme/x,new123,updated,old456\n  acme/y,same789,up_to_date,null\nhelp[1]: skill-manager doctor"
+    let stable: Vec<skill_manager.results.SourceEnsured> = [
+        skill_manager.results.SourceEnsured { repo: "acme/y", commit: "same789", action: "up_to_date" },
+    ]
+    let stable_out: str = encode_source_update(skill_manager.results.SourceUpdateResult { updates: stable })
+    assert !stable_out.contains("help[")
+}
+
+test "encode_sync empty and populated results" {
+    let empty = skill_manager.results.SyncResult { scope: "project" }
+    let empty_out: str = encode_sync(empty)
+    assert empty_out == "scope: project\nsummary: nothing to sync\nsources: 0 sources\nlinks: 0 links"
+    assert !empty_out.contains("help[")
+    let sources: Vec<skill_manager.results.SourceEnsured> = [
+        skill_manager.results.SourceEnsured { repo: "acme/x", commit: "abc123", action: "cloned" },
+        skill_manager.results.SourceEnsured { repo: "acme/y", commit: "def456", action: "up_to_date" },
+    ]
+    let links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone { name: "alpha", action: "created", target: .Some("/cache/acme/x/skills/alpha") },
+        skill_manager.results.LinkDone { name: "beta", action: "exists" },
+    ]
+    let res = skill_manager.results.SyncResult { scope: "project", sources, links }
+    let out: str = encode_sync(res)
+    assert out == "scope: project\nsummary: \"2 sources (cloned 1, up_to_date 1); 2 links (created 1, exists 1)\"\nsources[2]{repo,commit,action}:\n  acme/x,abc123,cloned\n  acme/y,def456,up_to_date\nlinks[2]{name,action,target}:\n  alpha,created,/cache/acme/x/skills/alpha\n  beta,exists,null\nhelp[2]: skill-manager list,skill-manager doctor"
+}
+
+test "encode_enable outcomes sync and conflicts" {
+    let sync_sources: Vec<skill_manager.results.SourceEnsured> = [
+        skill_manager.results.SourceEnsured { repo: "acme/x", commit: "abc123", action: "up_to_date" },
+    ]
+    let sync_links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone { name: "alpha", action: "created" },
+    ]
+    let sync = skill_manager.results.SyncResult { scope: "project", sources: sync_sources, links: sync_links }
+    let outcomes: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome {
+            action: "enabled",
+            name: "alpha",
+            repo: "acme/x",
+            path: "skills/alpha",
+            enabled_globally: .Some(true),
+        },
+    ]
+    let res = skill_manager.results.EnableResult { scope: "project", outcomes, sync: .Some(sync) }
+    let out: str = encode_enable(res)
+    assert out == "scope: project\nsummary: \"1 skill (1 enabled, 0 already_enabled); 1 source (up_to_date 1); 1 link (created 1)\"\noutcomes[1]{action,name,repo,path,enabled_globally}:\n  enabled,alpha,acme/x,skills/alpha,true\nsync:\n  summary: 1 source (up_to_date 1); 1 link (created 1)\n  sources[1]{repo,commit,action}:\n    acme/x,abc123,up_to_date\n  links[1]{name,action}:\n    alpha,created\nhelp[1]: skill-manager list"
+    let already: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome { action: "already_enabled", name: "alpha", repo: "acme/x", path: "skills/alpha" },
+    ]
+    let already_out: str = encode_enable(skill_manager.results.EnableResult { scope: "project", outcomes: already })
+    assert !already_out.contains("help[")
+    let conflicted: Vec<skill_manager.results.EnableOutcome> = [
+        skill_manager.results.EnableOutcome {
+            action: "already_enabled",
+            name: "alpha",
+            repo: "acme/x",
+            path: "skills/alpha",
+            global_conflict: true,
+        },
+    ]
+    let warnings: Vec<skill_manager.results.WarningItem> = [
+        skill_manager.results.WarningItem { code: "global_config_error", message: "bad" },
+    ]
+    let conflict_res = skill_manager.results.EnableResult { scope: "project", outcomes: conflicted, warnings }
+    let conflict_out: str = encode_enable(conflict_res)
+    assert conflict_out.contains("outcomes[1]{action,name,repo,path,global_conflict}:")
+    assert conflict_out.contains("help[1]: skill-manager doctor")
+}
+
+test "encode_disable rich and empty outcomes" {
+    let outcomes: Vec<skill_manager.results.DisableOutcome> = [
+        skill_manager.results.DisableOutcome {
+            action: "disabled",
+            name: "alpha",
+            repo: .Some("acme/x"),
+            path: .Some("skills/alpha"),
+            link_removed: .Some(true),
+            link_note: "removed .agents/skills/alpha",
+        },
+    ]
+    let out: str = encode_disable(skill_manager.results.DisableResult { scope: "project", outcomes })
+    assert out == "scope: project\nsummary: \"1 skill (1 disabled, 0 not_enabled), 1 link removed\"\noutcomes[1]{action,name,repo,path,link_removed,link_note}:\n  disabled,alpha,acme/x,skills/alpha,true,removed .agents/skills/alpha\nhelp[1]: skill-manager list"
+    let none: Vec<skill_manager.results.DisableOutcome> = [
+        skill_manager.results.DisableOutcome { action: "not_enabled", name: "ghost" },
+    ]
+    let none_out: str = encode_disable(skill_manager.results.DisableResult { scope: "project", outcomes: none })
+    assert none_out == "scope: project\nsummary: \"1 skill (0 disabled, 1 not_enabled)\"\noutcomes[1]{action,name}:\n  not_enabled,ghost"
+    assert !none_out.contains("help[")
+}
+
+test "encode_available_skills zero truncation and help" {
+    let empty = skill_manager.results.AvailableSkillsResult {
+        repo_filter: .Some("acme/x"),
+        include_all: false,
+        skills: [],
+    }
+    let empty_out: str = encode_available_skills(empty, .None, false)
+    assert empty_out == "summary: 0 available skills in acme/x\nskills: 0 available skills in acme/x\nhelp[2]: skill-manager source add <owner/repo>,skill-manager source available-skills acme/x --all"
+    let items: Vec<skill_manager.results.AvailableSkillItem> = [
+        skill_manager.results.AvailableSkillItem {
+            name: "alpha",
+            repo: "acme/x",
+            path: "skills/alpha",
+            description: "Does things",
+        },
+    ]
+    let res = skill_manager.results.AvailableSkillsResult {
+        repo_filter: .Some("acme/x"),
+        include_all: false,
+        skills: items,
+    }
+    let out: str = encode_available_skills(res, .None, false)
+    assert out == "summary: 1 available skill in acme/x\nskills[1]{name,repo,path}:\n  alpha,acme/x,skills/alpha\nhelp[2]: skill-manager enable <owner/repo> <name>,skill-manager source available-skills acme/x --all"
+    let long_desc: str = std.text.repeat("d", 600)
+    let long_items: Vec<skill_manager.results.AvailableSkillItem> = [
+        skill_manager.results.AvailableSkillItem {
+            name: "alpha",
+            repo: "acme/x",
+            path: "skills/alpha",
+            description: long_desc,
+        },
+    ]
+    let fields: Vec<str> = ["name", "repo", "path", "description"]
+    let long_res = skill_manager.results.AvailableSkillsResult {
+        repo_filter: .Some("acme/x"),
+        include_all: false,
+        skills: long_items,
+    }
+    let cut_out: str = encode_available_skills(long_res, .Some(fields), false)
+    assert cut_out.contains("skills[1]{name,repo,path,description}:")
+    assert cut_out.contains("(truncated, 600 chars total)")
+    assert cut_out.contains("Run `skill-manager source available-skills acme/x --fields name,repo,path,description --full` to see full descriptions")
+    assert cut_out.contains("skill-manager enable <owner/repo> <name>")
+    let long_desc_2: str = std.text.repeat("d", 600)
+    let long_items_2: Vec<skill_manager.results.AvailableSkillItem> = [
+        skill_manager.results.AvailableSkillItem {
+            name: "alpha",
+            repo: "acme/x",
+            path: "skills/alpha",
+            description: long_desc_2,
+        },
+    ]
+    let full_res = skill_manager.results.AvailableSkillsResult {
+        repo_filter: .Some("acme/x"),
+        include_all: false,
+        skills: long_items_2,
+    }
+    let fields2: Vec<str> = ["name", "repo", "path", "description"]
+    let full_out: str = encode_available_skills(full_res, .Some(fields2), true)
+    assert !full_out.contains("truncated")
+    assert !full_out.contains("--full")
+    assert full_out.contains(std.text.repeat("d", 600))
+}

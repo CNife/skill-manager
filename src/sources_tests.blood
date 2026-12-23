@@ -1,0 +1,248 @@
+namespace skill_manager.sources
+
+priv struct SourcesTestError {
+    message: str
+}
+
+priv fn sources_test_git(args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { SourcesTestError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if !cwd.is_empty() {
+        std.sys.in_dir(mut cmd, cwd)
+    }
+    cmd.stdout = std.sys.Stream.Capture
+    cmd.stderr = std.sys.Stream.Capture
+    let out: std.sys.Output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail SourcesTestError { message: "failed to run git" }
+    }
+    let code: u8 = match out.status {
+        .Code { code } => code,
+        .Signal { number } => number,
+        .Unknown => 255u8,
+    }
+    if code != 0 {
+        fail SourcesTestError { message: "git failed (exit $code): ${out.stderr.trim()}" }
+    }
+    out.stdout
+}
+
+priv fn sources_test_write(path: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent_opt: Option<str> = try {
+        .Some(std.path.parent(path)?)
+    } catch {
+        NotFound => .None
+    }
+    if parent_opt is .Some(parent) && !parent.is_empty() {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.write_text(path, content)?
+}
+
+priv fn sources_test_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.Dir
+    }
+    false
+}
+
+priv fn sources_test_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if st is .Some(entry) {
+        return entry.kind is std.sys.FileKind.File
+    }
+    false
+}
+
+priv fn sources_test_init_remote(base: str, name: str) -> (str, str) needs { std.sys.Process } fails { SourcesTestError } {
+    let bare = std.path.join(base, "${name}.git")
+    let work = std.path.join(base, name)
+    let _ = sources_test_git(["init", "--quiet", "--bare", "-b", "main", bare.clone()], "")?
+    let _ = sources_test_git(["init", "--quiet", "-b", "main", work.clone()], "")?
+    let _ = sources_test_git(["config", "user.email", "test@example.com"], work.clone())?
+    let _ = sources_test_git(["config", "user.name", "Test"], work.clone())?
+    let _ = sources_test_git(["remote", "add", "origin", "file://$bare"], work.clone())?
+    (work, bare)
+}
+
+priv fn sources_test_commit_push(work: str, message: str, first_push: bool) needs { std.sys.Process } fails { SourcesTestError } {
+    let _ = sources_test_git(["add", "-A"], work)?
+    let _ = sources_test_git(["commit", "-q", "-m", message.clone()], work)?
+    if first_push {
+        let _ = sources_test_git(["push", "-q", "-u", "origin", "main"], work)?
+    } else {
+        let _ = sources_test_git(["push", "-q", "origin", "main"], work)?
+    }
+}
+
+test "clone_source materializes sparse slice and pull_source updates head" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-sources-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let (work, bare) = sources_test_init_remote(base.clone(), "repo")?
+        sources_test_write(std.path.join(work, "README.md"), "# repo\n")?
+        sources_test_write(std.path.join(work, "skills/alpha/SKILL.md"), "# alpha\n")?
+        sources_test_write(std.path.join(work, "skills/alpha/assets/note.txt"), "asset\n")?
+        sources_test_write(std.path.join(work, "skills/alpha/nested/SKILL.md"), "# nested\n")?
+        sources_test_write(std.path.join(work, "skills/beta/SKILL.md"), "# beta\n")?
+        sources_test_write(std.path.join(work, "other/data.txt"), "hidden\n")?
+        sources_test_write(std.path.join(work, ".hidden/SKILL.md"), "# hidden\n")?
+        sources_test_commit_push(work.clone(), "init", true)?
+        let cache_root = std.path.join(base.clone(), "cache")
+        let cfg = skill_manager.config.GlobalConfig.empty()
+        let escape_err: str = try {
+            let _ = clone_source("../escape", mut cfg, cache_root.clone(), .None)?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert escape_err == "repo '../escape' escapes the cache directory (must be 'owner/repo')"
+        let url = "file://$bare"
+        let head = clone_source("owner/repo", mut cfg, cache_root.clone(), .Some(url.clone()))?
+        let dest = std.path.join(cache_root.clone(), "owner/repo")
+        assert sources_test_is_file(std.path.join(dest.clone(), "README.md"))
+        assert sources_test_is_file(std.path.join(dest.clone(), "skills/alpha/SKILL.md"))
+        assert sources_test_is_file(std.path.join(dest.clone(), "skills/alpha/assets/note.txt"))
+        assert sources_test_is_file(std.path.join(dest.clone(), "skills/alpha/nested/SKILL.md"))
+        assert sources_test_is_file(std.path.join(dest.clone(), "skills/beta/SKILL.md"))
+        assert sources_test_is_file(std.path.join(dest.clone(), ".hidden/SKILL.md"))
+        assert !sources_test_is_file(std.path.join(dest.clone(), "other/data.txt"))
+        let sparse_list = sources_test_git(["sparse-checkout", "list"], dest.clone())?
+        assert sparse_list.contains(".hidden")
+        assert sparse_list.contains("skills/alpha")
+        assert sparse_list.contains("skills/beta")
+        assert !sparse_list.contains("skills/alpha/nested")
+        let cur: str = current_head(cache_root.clone(), "owner/repo") ?? ""
+        assert cur == head
+        if cfg.sources.get_view("owner/repo") is .Some(src) {
+            assert src.commit == head
+            assert src.url == url
+            assert src.repo == "owner/repo"
+        } else {
+            assert false
+        }
+        sources_test_write(std.path.join(work.clone(), "skills/alpha/SKILL.md"), "# alpha v2\n")?
+        sources_test_write(std.path.join(work.clone(), "skills/gamma/SKILL.md"), "# gamma\n")?
+        sources_test_commit_push(work.clone(), "update", false)?
+        let again = clone_source("owner/repo", mut cfg, cache_root.clone(), .Some(url.clone()))?
+        assert again == head
+        let still: str = current_head(cache_root.clone(), "owner/repo") ?? ""
+        assert still == head
+        assert !sources_test_is_file(std.path.join(dest.clone(), "skills/gamma/SKILL.md"))
+        let (old_head, new_head) = pull_source("owner/repo", mut cfg, cache_root.clone())?
+        assert old_head == head
+        assert new_head != head
+        let after: str = current_head(cache_root.clone(), "owner/repo") ?? ""
+        assert after == new_head
+        assert sources_test_is_file(std.path.join(dest.clone(), "skills/gamma/SKILL.md"))
+        assert std.sys.Fs.read_text(std.path.join(dest, "skills/alpha/SKILL.md"))? == "# alpha v2\n"
+        if cfg.sources.get_view("owner/repo") is .Some(src) {
+            assert src.commit == new_head
+            assert src.url == url
+        } else {
+            assert false
+        }
+        let missing_err: str = try {
+            let _ = pull_source("missing/repo", mut cfg, cache_root.clone())?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert missing_err == "source repo 'missing/repo' is not cached"
+    }
+}
+
+test "clone_source materializes whole tree for root SKILL.md" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-sources-root-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let (work, bare) = sources_test_init_remote(base.clone(), "wholerepo")?
+        sources_test_write(std.path.join(work, "SKILL.md"), "# root\n")?
+        sources_test_write(std.path.join(work, "assets/deep/data.txt"), "asset\n")?
+        sources_test_write(std.path.join(work, "other/nested/file.txt"), "nested\n")?
+        sources_test_write(std.path.join(work, "skills/inner/SKILL.md"), "# inner\n")?
+        sources_test_commit_push(work, "init", true)?
+        let cache_root = std.path.join(base, "cache")
+        let cfg = skill_manager.config.GlobalConfig.empty()
+        let url = "file://$bare"
+        let head = clone_source("owner/whole", mut cfg, cache_root.clone(), .Some(url))?
+        let dest = std.path.join(cache_root.clone(), "owner/whole")
+        let cur: str = current_head(cache_root, "owner/whole") ?? ""
+        assert cur == head
+        assert sources_test_is_file(std.path.join(dest.clone(), "SKILL.md"))
+        assert sources_test_is_file(std.path.join(dest.clone(), "assets/deep/data.txt"))
+        assert sources_test_is_file(std.path.join(dest.clone(), "other/nested/file.txt"))
+        assert sources_test_is_file(std.path.join(dest, "skills/inner/SKILL.md"))
+    }
+}
+
+test "cached repo queries and remove_source update cache state" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-sources-state-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let (work, bare) = sources_test_init_remote(base.clone(), "state")?
+        sources_test_write(std.path.join(work, "README.md"), "# state\n")?
+        sources_test_commit_push(work, "init", true)?
+        let cache_root = std.path.join(base, "cache")
+        assert list_cached_repos(cache_root.clone()).is_empty()
+        let cfg = skill_manager.config.GlobalConfig.empty()
+        let url = "file://$bare"
+        let head = clone_source("owner/state", mut cfg, cache_root.clone(), .Some(url))?
+        let dest = std.path.join(cache_root.clone(), "owner/state")
+        let listed = list_cached_repos(cache_root.clone())
+        assert listed.len() == 1
+        assert listed[0] == "owner/state"
+        std.sys.Fs.make_dir_all(std.path.join(cache_root.clone(), "zeta/repo"))?
+        std.sys.Fs.make_dir_all(std.path.join(cache_root.clone(), "alpha/one"))?
+        sources_test_write(std.path.join(cache_root.clone(), "alpha/notrepo.txt"), "x")?
+        sources_test_write(std.path.join(cache_root.clone(), "loose-file.txt"), "x")?
+        let listed2 = list_cached_repos(cache_root.clone())
+        assert listed2.len() == 3
+        assert listed2[0] == "alpha/one"
+        assert listed2[1] == "owner/state"
+        assert listed2[2] == "zeta/repo"
+        let det0: bool = detached_head(cache_root.clone(), "owner/state") ?? true
+        assert !det0
+        let _ = sources_test_git(["checkout", "--quiet", "--detach", "HEAD"], dest.clone())?
+        let det1: bool = detached_head(cache_root.clone(), "owner/state") ?? false
+        assert det1
+        let _ = sources_test_git(["checkout", "--quiet", "main"], dest.clone())?
+        let det2: bool = detached_head(cache_root.clone(), "owner/state") ?? true
+        assert !det2
+        let clean: bool = is_dirty(cache_root.clone(), "owner/state") ?? true
+        assert !clean
+        sources_test_write(std.path.join(dest.clone(), "untracked.txt"), "x")?
+        let ignored: bool = is_dirty(cache_root.clone(), "owner/state") ?? true
+        assert !ignored
+        sources_test_write(std.path.join(dest.clone(), "README.md"), "changed\n")?
+        let modified: bool = is_dirty(cache_root.clone(), "owner/state") ?? false
+        assert modified
+        let cur: str = current_head(cache_root.clone(), "owner/state") ?? ""
+        assert cur == head
+        let removed = remove_source("owner/state", mut cfg, cache_root.clone())
+        assert removed
+        assert !sources_test_is_dir(dest)
+        assert !cfg.sources.contains("owner/state")
+        let again = remove_source("owner/state", mut cfg, cache_root.clone())
+        assert !again
+        assert current_head(cache_root.clone(), "owner/state").is_none()
+        assert detached_head(cache_root.clone(), "owner/state").is_none()
+        assert is_dirty(cache_root.clone(), "owner/state").is_none()
+        assert current_head(cache_root, "missing/repo").is_none()
+    }
+}

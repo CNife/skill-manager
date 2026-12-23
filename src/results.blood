@@ -1,0 +1,163 @@
+namespace skill_manager.results
+
+pub struct AppError {
+    pub code: str
+    pub message: str
+    pub help: Vec<str> = []
+    pub exit_code: u8 = 1
+}
+
+pub struct WarningItem {
+    pub code: str
+    pub message: str
+}
+
+pub struct SourceEnsured {
+    pub repo: str
+    pub commit: str
+    pub action: str
+    pub old_commit: Option<str> = .None
+}
+
+pub struct LinkDone {
+    pub name: str
+    pub action: str
+    pub target: Option<str> = .None
+}
+
+pub struct SyncResult {
+    pub scope: str
+    pub sources: Vec<SourceEnsured> = []
+    pub links: Vec<LinkDone> = []
+}
+
+pub struct SourceRow {
+    pub repo: str
+    pub head8: str
+    pub status: str
+}
+
+pub struct SkillStatus {
+    pub name: str
+    pub repo: str
+    pub path: str
+    pub link: str
+    pub target: str = ""
+    pub enabled_globally: Option<bool> = .None
+    pub global_conflict: bool = false
+}
+
+pub struct ListResult {
+    pub scope: str
+    pub decl_file: str
+    pub skills: Vec<SkillStatus> = []
+    pub source_rows: Vec<SourceRow> = []
+    pub warnings: Vec<WarningItem> = []
+}
+
+pub struct HomeResult {
+    pub bin: str
+    pub description: str
+    pub list: ListResult
+    pub registered_sources: u64 = 0
+    pub cached_sources: u64 = 0
+}
+
+pub struct EnableOutcome {
+    pub action: str
+    pub name: str
+    pub repo: str
+    pub path: str
+    pub enabled_globally: Option<bool> = .None
+    pub global_conflict: bool = false
+}
+
+pub struct EnableResult {
+    pub scope: str
+    pub outcomes: Vec<EnableOutcome> = []
+    pub sync: Option<SyncResult> = .None
+    pub warnings: Vec<WarningItem> = []
+}
+
+pub struct DisableOutcome {
+    pub action: str
+    pub name: str
+    pub repo: Option<str> = .None
+    pub path: Option<str> = .None
+    pub link_removed: Option<bool> = .None
+    pub link_note: str = ""
+}
+
+pub struct DisableResult {
+    pub scope: str
+    pub outcomes: Vec<DisableOutcome> = []
+}
+
+pub struct BoardResult {
+    pub scope: str
+    pub disabled: Vec<DisableOutcome> = []
+    pub enabled: Vec<EnableOutcome> = []
+    pub sync: Option<SyncResult> = .None
+    pub warnings: Vec<WarningItem> = []
+}
+
+pub struct SourceStatus {
+    pub repo: str
+    pub commit: str
+    pub url: str
+    pub cached: bool
+}
+
+pub struct SourceListResult {
+    pub sources: Vec<SourceStatus> = []
+}
+
+pub struct SourceAddResult {
+    pub action: str
+    pub repo: str
+    pub commit: str
+}
+
+pub struct SourceRemoveResult {
+    pub action: str
+    pub repo: str
+    pub referenced_scopes: Vec<str> = []
+}
+
+pub struct SourceUpdateResult {
+    pub updates: Vec<SourceEnsured> = []
+}
+
+pub struct AvailableSkillItem {
+    pub name: str
+    pub repo: str
+    pub path: str
+    pub description: str = ""
+}
+
+pub struct AvailableSkillsResult {
+    pub repo_filter: Option<str> = .None
+    pub include_all: bool = false
+    pub skills: Vec<AvailableSkillItem> = []
+}
+
+pub struct DoctorProblem {
+    pub code: str
+    pub scope: str
+    pub message: str
+    pub fix: str
+    pub name: Option<str> = .None
+    pub repo: Option<str> = .None
+    pub path: Option<str> = .None
+}
+
+pub struct DoctorResult {
+    pub problems: Vec<DoctorProblem> = []
+}
+
+pub fn short_sha(commit: str) -> str {
+    if commit.len() <= 8 {
+        return commit.clone()
+    }
+    commit[0..8].clone()
+}

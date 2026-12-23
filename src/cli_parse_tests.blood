@@ -1,0 +1,409 @@
+namespace skill_manager.cli_parse
+
+priv fn unexpected_parse(err: skill_manager.results.AppError) -> ParsedCommand {
+    assert err.message == "__unexpected__"
+    .Version
+}
+
+priv fn parse_ok(argv: Vec<str>) -> ParsedCommand {
+    let cmd: ParsedCommand = try {
+        parse_argv(argv)?
+    } catch {
+        err => unexpected_parse(err)
+    }
+    cmd
+}
+
+priv fn parse_error(argv: Vec<str>) -> skill_manager.results.AppError {
+    let captured: Option<skill_manager.results.AppError> = try {
+        let _ = parse_argv(argv)?
+        .None
+    } catch {
+        err => .Some(err)
+    }
+    let .Some(err) = captured else {
+        return skill_manager.results.AppError { code: "missing_error", message: "expected parse failure", exit_code: 0 }
+    }
+    err
+}
+
+priv fn assert_usage_error(argv: Vec<str>, needle: str) -> skill_manager.results.AppError {
+    let err = parse_error(argv)
+    assert err.code == "usage_error"
+    assert err.exit_code == 2
+    assert err.message.contains(needle)
+    err
+}
+
+priv fn option_is(opt: Option<str>, want: str) -> bool {
+    match opt {
+        .Some(value) => value == want,
+        .None => false,
+    }
+}
+
+priv fn fields_of(cmd: ParsedCommand) -> Option<Vec<str>> {
+    match cmd {
+        .Root { fields, .. } => fields.clone(),
+        .List { fields, .. } => fields.clone(),
+        .SourceList { fields } => fields.clone(),
+        .SourceAvailableSkills { fields, .. } => fields.clone(),
+        _ => .None,
+    }
+}
+
+priv fn help_for(argv: Vec<str>) -> str {
+    let cmd = parse_ok(argv)
+    match cmd {
+        .Help { text } => text.clone(),
+        _ => "",
+    }
+}
+
+test "version fast path is limited to a single version flag" {
+    assert is_version_fast_path(["-v"])
+    assert is_version_fast_path(["-V"])
+    assert is_version_fast_path(["--version"])
+    assert !is_version_fast_path([])
+    assert !is_version_fast_path(["-v", "sync"])
+    assert !is_version_fast_path(["--global", "--version"])
+    assert !is_version_fast_path(["sync", "--version"])
+    assert parse_ok(["-v"]) is .Version
+    assert parse_ok(["-V"]) is .Version
+    assert parse_ok(["--version"]) is .Version
+}
+
+test "global flag is promoted before double dash and sets global_scope" {
+    let sync_ok = match parse_ok(["sync", "--global"]) {
+        .Sync { global_scope } => global_scope,
+        _ => false,
+    }
+    assert sync_ok
+    let prefix_sync_ok = match parse_ok(["--global", "sync"]) {
+        .Sync { global_scope } => global_scope,
+        _ => false,
+    }
+    assert prefix_sync_ok
+    let list_ok = match parse_ok(["list", "--global"]) {
+        .List { global_scope, fields, full } => {
+            let absent = match fields { .None => true, .Some(_) => false }
+            global_scope && !full && absent
+        },
+        _ => false,
+    }
+    assert list_ok
+    let enable_ok = match parse_ok(["--global", "enable", "--all", "owner/repo", "alpha"]) {
+        .Enable { global_scope, include_all, repo, names } => global_scope && include_all && option_is(repo, "owner/repo") && names.len() == 1 && names[0] == "alpha",
+        _ => false,
+    }
+    assert enable_ok
+    let disable_ok = match parse_ok(["disable", "--global", "alpha"]) {
+        .Disable { global_scope, names } => global_scope && names.len() == 1 && names[0] == "alpha",
+        _ => false,
+    }
+    assert disable_ok
+    let after_double_dash = match parse_ok(["disable", "--", "--global"]) {
+        .Disable { global_scope, names } => !global_scope && names.len() == 1 && names[0] == "--global",
+        _ => false,
+    }
+    assert after_double_dash
+}
+
+test "doctor and source commands reject global with exit code 2" {
+    let doctor_err = assert_usage_error(["doctor", "--global"], "--global")
+    assert doctor_err.message.contains("doctor")
+    let doctor_prefix_err = assert_usage_error(["--global", "doctor"], "--global")
+    assert doctor_prefix_err.message.contains("doctor")
+    let list_err = assert_usage_error(["source", "list", "--global"], "--global")
+    assert list_err.message.contains("source list")
+    let add_err = assert_usage_error(["source", "add", "owner/repo", "--global"], "--global")
+    assert add_err.message.contains("source add")
+    let remove_err = assert_usage_error(["source", "remove", "--global", "owner/repo"], "--global")
+    assert remove_err.message.contains("source remove")
+    let update_err = assert_usage_error(["source", "update", "--global"], "--global")
+    assert update_err.message.contains("source update")
+    let available_err = assert_usage_error(["source", "available-skills", "--global"], "--global")
+    assert available_err.message.contains("source available-skills")
+}
+
+test "unknown flags fail with legal flags and examples" {
+    let err = assert_usage_error(["sync", "--bogus"], "unknown flag --bogus for `sync`")
+    assert err.message == "unknown flag --bogus for `sync`"
+    let joined = std.text.join(err.help, "\n")
+    assert joined.contains("--global")
+    assert joined.contains("Examples:")
+    let short_err = assert_usage_error(["list", "-x"], "unknown flag -x for `list`")
+    let short_help = std.text.join(short_err.help, "\n")
+    assert short_help.contains("--fields")
+    assert short_help.contains("Examples:")
+    let root_err = assert_usage_error(["--bogus"], "unknown flag --bogus for `skill-manager`")
+    assert std.text.join(root_err.help, "\n").contains("--global")
+}
+
+test "json and misplaced all flag produce focused usage errors" {
+    let err = parse_error(["list", "--json"])
+    assert err.code == "usage_error"
+    assert err.exit_code == 2
+    assert err.message == "--json is not supported; non-TTY stdout outputs TOON directly"
+    let root_err = parse_error(["--json"])
+    assert root_err.code == "usage_error"
+    assert root_err.exit_code == 2
+    assert root_err.message == "--json is not supported; non-TTY stdout outputs TOON directly"
+    let sync_err = assert_usage_error(["sync", "--all"], "--all")
+    assert !sync_err.message.contains("unknown flag")
+    let list_err = assert_usage_error(["list", "--all"], "--all")
+    assert !list_err.message.contains("unknown flag")
+    let doctor_err = assert_usage_error(["doctor", "--all"], "--all")
+    assert !doctor_err.message.contains("unknown flag")
+    let disable_err = assert_usage_error(["disable", "--all", "alpha"], "--all")
+    assert !disable_err.message.contains("unknown flag")
+}
+
+test "enable and disable without positionals point to batch or board" {
+    let en = parse_error(["enable"])
+    assert en.code == "usage_error"
+    assert en.exit_code == 2
+    assert en.message == "`enable` requires <owner/repo> <name>... or <name>... (interactive enable picker was removed)"
+    assert en.help.len() == 2
+    assert en.help[0] == "Run `skill-manager enable <owner/repo> <name>...` for batch enable"
+    assert en.help[1] == "Run `skill-manager` in a TTY to use the interactive Skill Board"
+    let dis = parse_error(["disable"])
+    assert dis.code == "usage_error"
+    assert dis.exit_code == 2
+    assert dis.message == "`disable` requires <name>... (interactive disable picker was removed)"
+    assert dis.help.len() == 2
+    assert dis.help[0] == "Run `skill-manager disable <name>...` for batch disable"
+    assert dis.help[1] == "Run `skill-manager` in a TTY to use the interactive Skill Board"
+}
+
+test "enable normalizes repo and name forms" {
+    let repo_form = parse_ok(["enable", "owner/repo", "alpha", "beta"])
+    let repo_ok = match repo_form {
+        .Enable { global_scope, include_all, repo, names } => !global_scope && !include_all && option_is(repo, "owner/repo") && names.len() == 2 && names[0] == "alpha" && names[1] == "beta",
+        _ => false,
+    }
+    assert repo_ok
+    let name_form = parse_ok(["enable", "alpha", "beta"])
+    let name_ok = match name_form {
+        .Enable { global_scope, include_all, repo, names } => !global_scope && !include_all && (repo is .None) && names.len() == 2 && names[0] == "alpha" && names[1] == "beta",
+        _ => false,
+    }
+    assert name_ok
+    let err = assert_usage_error(["enable", "alpha", "owner/repo"], "name-resolution mode")
+    assert err.message == "enable in name-resolution mode takes skill names only (no '/' arguments); use 'enable <repo> <name>' to target a specific source"
+    let repo_only_err = assert_usage_error(["enable", "owner/repo"], "at least one <name>")
+    assert repo_only_err.message == "`enable` requires at least one <name> after <owner/repo>"
+}
+
+test "fields flags accept valid lists and reject unknown fields" {
+    let list_cmd = parse_ok(["list", "--fields", "name,link,repo,path,target,enabled_globally,global_conflict"])
+    let list_fields: Vec<str> = fields_of(list_cmd) ?? []
+    assert list_fields.len() == 7
+    assert list_fields[0] == "name"
+    assert list_fields[1] == "link"
+    assert list_fields[2] == "repo"
+    assert list_fields[3] == "path"
+    assert list_fields[4] == "target"
+    assert list_fields[5] == "enabled_globally"
+    assert list_fields[6] == "global_conflict"
+    let list_cmd2 = parse_ok(["list", "--fields=name,,repo,"])
+    let list_fields2: Vec<str> = fields_of(list_cmd2) ?? []
+    assert list_fields2.len() == 2
+    assert list_fields2[0] == "name"
+    assert list_fields2[1] == "repo"
+    let root_cmd = parse_ok(["--fields", "name,target"])
+    let root_fields: Vec<str> = fields_of(root_cmd) ?? []
+    assert root_fields.len() == 2
+    assert root_fields[0] == "name"
+    assert root_fields[1] == "target"
+    let source_list_cmd = parse_ok(["source", "list", "--fields", "repo,commit,url,cached"])
+    let source_fields: Vec<str> = fields_of(source_list_cmd) ?? []
+    assert source_fields.len() == 4
+    assert source_fields[0] == "repo"
+    assert source_fields[3] == "cached"
+    let available_cmd = parse_ok(["source", "available-skills", "owner/repo", "--all", "--fields=name,repo,path,description", "--full"])
+    let available_ok = match available_cmd {
+        .SourceAvailableSkills { repo, include_all, fields, full } => {
+            let items: Vec<str> = fields.clone() ?? []
+            option_is(repo, "owner/repo") && include_all && full && items.len() == 4 && items[0] == "name" && items[3] == "description"
+        },
+        _ => false,
+    }
+    assert available_ok
+    let invalid_list = assert_usage_error(["list", "--fields", "name,bogus"], "invalid field `bogus` for `list`")
+    assert invalid_list.message == "invalid field `bogus` for `list`; allowed fields: name, link, repo, path, target, enabled_globally, global_conflict"
+    assert std.text.join(invalid_list.help, "\n").contains("enabled_globally")
+    let invalid_source_list = assert_usage_error(["source", "list", "--fields", "name"], "invalid field `name` for `source list`")
+    assert invalid_source_list.message == "invalid field `name` for `source list`; allowed fields: repo, commit, url, cached"
+    let invalid_available = assert_usage_error(["source", "available-skills", "--fields", "commit"], "invalid field `commit` for `source available-skills`")
+    assert invalid_available.message == "invalid field `commit` for `source available-skills`; allowed fields: name, repo, path, description"
+    let missing_fields = assert_usage_error(["list", "--fields"], "`--fields` requires a comma-separated value for `list`")
+    assert missing_fields.message == "`--fields` requires a comma-separated value for `list`"
+    let empty_fields = assert_usage_error(["list", "--fields="], "`--fields` requires at least one field for `list`")
+    assert empty_fields.message == "`--fields` requires at least one field for `list`"
+    let unsupported_fields = assert_usage_error(["sync", "--fields", "name"], "unknown flag --fields for `sync`")
+    assert unsupported_fields.message == "unknown flag --fields for `sync`"
+}
+
+test "help is available at every command level" {
+    let root = help_for(["--help"])
+    assert root.contains("Usage: skill-manager")
+    assert root.contains("--global")
+    assert root.contains("--version")
+    assert root.contains("Examples:")
+    let root_short = help_for(["-h"])
+    assert root_short.contains("Usage: skill-manager")
+    let sync_help = help_for(["sync", "--help"])
+    assert sync_help.contains("Usage: skill-manager sync")
+    assert sync_help.contains("--global")
+    assert sync_help.contains("Examples:")
+    let list_help = help_for(["list", "--help"])
+    assert list_help.contains("Usage: skill-manager list")
+    assert list_help.contains("--fields")
+    assert list_help.contains("--full")
+    assert list_help.contains("Examples:")
+    let doctor_help = help_for(["doctor", "--help"])
+    assert doctor_help.contains("Usage: skill-manager doctor")
+    assert doctor_help.contains("--full")
+    assert doctor_help.contains("Examples:")
+    let enable_help = help_for(["enable", "--help"])
+    assert enable_help.contains("Usage: skill-manager enable")
+    assert enable_help.contains("--all")
+    assert enable_help.contains("--global")
+    assert enable_help.contains("Examples:")
+    let disable_help = help_for(["disable", "--help"])
+    assert disable_help.contains("Usage: skill-manager disable")
+    assert disable_help.contains("--global")
+    assert disable_help.contains("Examples:")
+    let source_help = help_for(["source", "--help"])
+    assert source_help.contains("Usage: skill-manager source")
+    assert source_help.contains("available-skills")
+    assert source_help.contains("Examples:")
+    let source_bare_help = help_for(["source"])
+    assert source_bare_help.contains("Usage: skill-manager source")
+    let source_list_help = help_for(["source", "list", "--help"])
+    assert source_list_help.contains("Usage: skill-manager source list")
+    assert source_list_help.contains("--fields")
+    assert source_list_help.contains("Examples:")
+    let source_add_help = help_for(["source", "add", "--help"])
+    assert source_add_help.contains("Usage: skill-manager source add <owner/repo>")
+    assert source_add_help.contains("Examples:")
+    let source_remove_help = help_for(["source", "remove", "--help"])
+    assert source_remove_help.contains("Usage: skill-manager source remove <owner/repo>")
+    assert source_remove_help.contains("Examples:")
+    let source_update_help = help_for(["source", "update", "--help"])
+    assert source_update_help.contains("Usage: skill-manager source update")
+    assert source_update_help.contains("Examples:")
+    let available_help = help_for(["source", "available-skills", "--help"])
+    assert available_help.contains("Usage: skill-manager source available-skills")
+    assert available_help.contains("--all")
+    assert available_help.contains("--fields")
+    assert available_help.contains("--full")
+    assert available_help.contains("Examples:")
+    let doctor_global_help = help_for(["doctor", "--global", "--help"])
+    assert doctor_global_help.contains("Usage: skill-manager doctor")
+    let source_global_help = help_for(["source", "list", "--global", "--help"])
+    assert source_global_help.contains("Usage: skill-manager source list")
+}
+
+test "unknown commands list available commands" {
+    let err = parse_error(["bogus"])
+    assert err.code == "usage_error"
+    assert err.exit_code == 2
+    assert err.message == "unknown command `bogus`"
+    let joined = std.text.join(err.help, "\n")
+    assert joined.contains("sync")
+    assert joined.contains("list")
+    assert joined.contains("enable")
+    assert joined.contains("disable")
+    assert joined.contains("doctor")
+    assert joined.contains("source")
+    let sub_err = assert_usage_error(["source", "bogus"], "unknown command `bogus` for `source`")
+    assert sub_err.message == "unknown command `bogus` for `source`"
+    assert std.text.join(sub_err.help, "\n").contains("available-skills")
+}
+
+test "root and command flags map to parsed commands" {
+    let root = parse_ok([])
+    let root_ok = match root {
+        .Root { global_scope, include_all, fields, full } => {
+            let absent = match fields { .None => true, .Some(_) => false }
+            !global_scope && !include_all && !full && absent
+        },
+        _ => false,
+    }
+    assert root_ok
+    let root_flags = parse_ok(["--global", "--all", "--fields", "name,repo", "--full"])
+    let root_flags_ok = match root_flags {
+        .Root { global_scope, include_all, fields, full } => {
+            let items: Vec<str> = fields.clone() ?? []
+            global_scope && include_all && full && items.len() == 2 && items[0] == "name" && items[1] == "repo"
+        },
+        _ => false,
+    }
+    assert root_flags_ok
+    let list_cmd = parse_ok(["list", "--global", "--full"])
+    let list_ok = match list_cmd {
+        .List { global_scope, fields, full } => {
+            let absent = match fields { .None => true, .Some(_) => false }
+            global_scope && full && absent
+        },
+        _ => false,
+    }
+    assert list_ok
+    let doctor_ok = match parse_ok(["doctor", "--full"]) {
+        .Doctor { full } => full,
+        _ => false,
+    }
+    assert doctor_ok
+    let source_list_ok = match parse_ok(["source", "list"]) {
+        .SourceList { fields } => {
+            match fields { .None => true, .Some(_) => false }
+        },
+        _ => false,
+    }
+    assert source_list_ok
+    let source_add_ok = match parse_ok(["source", "add", "owner/repo"]) {
+        .SourceAdd { repo } => repo == "owner/repo",
+        _ => false,
+    }
+    assert source_add_ok
+    let source_remove_ok = match parse_ok(["source", "remove", "owner/repo"]) {
+        .SourceRemove { repo } => repo == "owner/repo",
+        _ => false,
+    }
+    assert source_remove_ok
+    let source_update_none_ok = match parse_ok(["source", "update"]) {
+        .SourceUpdate { repo } => repo is .None,
+        _ => false,
+    }
+    assert source_update_none_ok
+    let source_update_repo_ok = match parse_ok(["source", "update", "owner/repo"]) {
+        .SourceUpdate { repo } => option_is(repo, "owner/repo"),
+        _ => false,
+    }
+    assert source_update_repo_ok
+    let available_ok = match parse_ok(["source", "available-skills"]) {
+        .SourceAvailableSkills { repo, include_all, fields, full } => {
+            let absent = match fields { .None => true, .Some(_) => false }
+            (repo is .None) && !include_all && !full && absent
+        },
+        _ => false,
+    }
+    assert available_ok
+}
+
+test "source positional arguments validate arity" {
+    let missing_add = assert_usage_error(["source", "add"], "`source add` requires <owner/repo>")
+    assert missing_add.message == "`source add` requires <owner/repo>"
+    let extra_add = assert_usage_error(["source", "add", "owner/repo", "extra"], "unexpected argument `extra` for `source add`")
+    assert extra_add.message == "unexpected argument `extra` for `source add`"
+    let missing_remove = assert_usage_error(["source", "remove"], "`source remove` requires <owner/repo>")
+    assert missing_remove.message == "`source remove` requires <owner/repo>"
+    let extra_update = assert_usage_error(["source", "update", "owner/repo", "extra"], "unexpected argument `extra` for `source update`")
+    assert extra_update.message == "unexpected argument `extra` for `source update`"
+    let extra_available = assert_usage_error(["source", "available-skills", "owner/repo", "extra"], "unexpected argument `extra` for `source available-skills`")
+    assert extra_available.message == "unexpected argument `extra` for `source available-skills`"
+    let extra_list = assert_usage_error(["source", "list", "extra"], "unexpected argument `extra` for `source list`")
+    assert extra_list.message == "unexpected argument `extra` for `source list`"
+}
