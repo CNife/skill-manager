@@ -8,36 +8,48 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          python-version: ${{ matrix.python-version }}
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang tmux
 
       - name: Install just
         uses: extractions/setup-just@v2
 
-      - name: Sync dependencies
-        run: uv sync --locked --group dev
+      - name: Install Blood v0.0.19
+        run: |
+          BLOOD_VERSION="v0.0.19"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}"
+          ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          DL="$RUNNER_TEMP/blood"
+          mkdir -p "$DL" "$HOME/.local/blood"
+          curl -fsSL "${BASE_URL}/${ASSET}" -o "${DL}/${ASSET}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${DL}/SHA256SUMS"
+          (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS)
+          tar -xzf "${DL}/${ASSET}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
       - name: Check
         run: just check
 
-  publish:
+  build:
     needs: test
-    runs-on: ubuntu-latest
-    environment: pypi
-    permissions:
-      id-token: write
-      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,29 +69,80 @@ jobs:
             exit 1
           fi
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Install Blood v0.0.19
+        run: |
+          BLOOD_VERSION="v0.0.19"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}"
+          ASSET="blood-${BLOOD_VERSION}-${{ matrix.target }}.tar.gz"
+          DL="$RUNNER_TEMP/blood"
+          mkdir -p "$DL" "$HOME/.local/blood"
+          curl -fsSL "${BASE_URL}/${ASSET}" -o "${DL}/${ASSET}"
+          curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${DL}/SHA256SUMS"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS)
+          else
+            expected="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1; exit }' "$DL/SHA256SUMS")"
+            actual="$(shasum -a 256 "${DL}/${ASSET}" | awk '{ print $1 }')"
+            if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+              echo "Checksum mismatch for ${ASSET}: expected ${expected}, got ${actual}"
+              exit 1
+            fi
+          fi
+          tar -xzf "${DL}/${ASSET}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Build release binary
+        run: |
+          export SKILL_MANAGER_VERSION="${GITHUB_REF_NAME#v}"
+          bash scripts/gen-version.sh && mkdir -p dist && blood build --release -o "dist/skill-manager-${{ matrix.target }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
         with:
-          python-version: "3.13"
+          name: skill-manager-${{ matrix.target }}
+          path: dist/skill-manager-${{ matrix.target }}
 
-      - name: Build
-        run: uv build
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum skill-manager-* > SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          git fetch --force origin main "+refs/tags/${TAG}:refs/tags/${TAG}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; skipping creation."
             exit 0
           fi
           NOTES=$(git tag -l --format='%(contents)' "$TAG")
+          ASSETS=(dist/skill-manager-* dist/SHA256SUMS.txt)
           if [ -n "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
-            gh release create "$TAG" --title "$TAG" --notes "$NOTES"
+            gh release create "$TAG" "${ASSETS[@]}" --title "$TAG" --notes "$NOTES"
           else
-            gh release create "$TAG" --title "$TAG" --generate-notes
+            gh release create "$TAG" "${ASSETS[@]}" --title "$TAG" --generate-notes
           fi

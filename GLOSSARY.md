@@ -49,24 +49,28 @@ _Avoid_: install, copy, 安装
 _Avoid_: restore, apply, 恢复, 应用
 
 **enable / 启用**:
-向当前 Scope 的技能声明文件追加一条或多条 Skill declaration 并执行 sync；TTY 下可交互筛选勾选（先 Source 再 Skill），也可 `enable <repo> <name>…` 非交互批量启用（整批原子：任一名字无效则整批不生效）。
+向当前 Scope 的技能声明文件追加一条或多条 Skill declaration 并执行 sync；`enable [--all] <owner/repo> <name>…` 或 `enable [--all] <name>…` 批量非交互执行（整批原子：任一名字无效则整批不生效；带 repo 时可克隆缺失 Source，但绝不 pull）。无参调用直接返回用法错误并指向批量参数或 TTY Skill Board。
 _Avoid_: add, install, 添加, 安装
 
 **disable / 禁用**:
-从当前 Scope 的技能声明文件移除一条或多条 Skill declaration 并清理对应 Link；TTY 下可交互多选已启用项，也可 `disable <name>…` 非交互批量禁用（宽松：未启用的名字为幂等 no-op）。
+从当前 Scope 的技能声明文件移除一条或多条 Skill declaration 并清理对应 Link；`disable <name>…` 批量非交互执行（宽松：未启用的名字为幂等 no-op）。无参调用直接返回用法错误并指向批量参数或 TTY Skill Board。
 _Avoid_: remove, uninstall, 删除, 卸载
 
 **Board / 看板**:
-裸 `skill-manager`（不带子命令）打开的一屏界面：列出当前 Scope 全部可声明技能，按 Source 分节；每行的勾选状态就是目标声明态（新勾选 = 启用、取消勾选 = 禁用、同名换行 = 换源），空格切换、Enter 原子提交、Esc 取消。与交互式 `enable` / `disable` 的区别：Board 同时呈现两个方向，并在提交前校验整批。
+裸 `skill-manager`（不带子命令）在 TTY 中打开的唯一交互界面：列出当前 Scope 全部可声明技能，按 Source 分节；每行的勾选状态就是目标声明态（新勾选 = 启用、取消勾选 = 禁用、同名换行 = 换源），直接打字过滤，`↑/↓` 或 `Ctrl-P`/`Ctrl-N` 移动，空格切换，Enter 原子提交，Esc 先清过滤再次取消，`Ctrl-C` 立即取消。非 TTY 下裸命令改为输出 Home View；Board 需要终端与已缓存 Source。
 _Avoid_: TUI, manage screen, dashboard, 面板
 
 **Human output / 人类输出**:
-stdout 是 TTY 时的输出轨：由 `render` 模块用 Rich 渲染——结构化的走分节表格，进度/空态/错误走不成表的行流，长任务留一行原地刷新的实时行。带色，面向终端前的人。
+stdout 是 TTY 时的输出轨：由 `render` 模块渲染——结构化的走分节圆角表格，状态词带色，长路径按 CJK 宽字符折行，进度/空态/错误走不成表的行流，长任务留一行原地刷新的实时行；`NO_COLOR` 保留表格结构并关闭颜色，面向终端前的人。
 _Avoid_: text output, pretty output, 文本轨, 人读输出
 
-**JSON output / JSON 输出**:
-stdout 不是 TTY（管道、重定向、CI）时的默认输出轨：stdout 上单个紧凑 JSON 对象，无色、无进度行，面向 agent 与脚本。轨道由命令自身按 stdout 判定，没有开关旗标。
-_Avoid_: --json mode, machine mode, 机器轨, 结构化输出
+**TOON output / TOON 输出**:
+非 TTY（管道、重定向、CI）下的 AXI 纯 TOON 输出轨：stdout 上单个 TOON 文档（对象缩进、基本标量转义、均一对象数组表格 `items[N]{k1,k2}:`），无色、无进度行；默认只给最小决策字段（`--fields` 展开），附预计算 `summary`、明确零态与可执行 `help` 建议，长文本默认截断到 500 字符（`--full` 解除）。业务错误同样以 TOON 写到 stdout（含 `error`、`code`、可选 `help`），退出码 `0`（成功与幂等 no-op）、`1`（业务错误）、`2`（用法与参数错误）；进度与诊断仅走 stderr。
+_Avoid_: JSON output, machine mode, 机器轨, 结构化输出, JSON envelope
+
+**Home View / 主页视图**:
+非 TTY 下裸 `skill-manager`（含 `--global`）输出的 AXI 首页：包含 `bin`、`description`、`scope`、`summary`、`skills` 与 `help`，退出码 `0`；TTY 下同一裸命令进入 Skill Board。
+_Avoid_: landing page, dashboard, home screen
 
 ## Dual-scope model
 
@@ -83,10 +87,10 @@ Two declaration scopes share one model, one Source cache, and one Global config
 Same-name overlap across scopes is a **supported scenario** when both scopes
 reference the same Source (same repo and path): the project declares a Skill for
 its collaborators while the user declares the same Skill globally for
-themselves. `list` marks this benign overlap with `⊕`; interactive `enable`
-keeps the neutral hint "also enabled globally (same source) — no conflict".
-Overlap from *different* Sources is a conflict: `enable` hard-errors with a
-resolution hint in both directions (project and `--global`).
+themselves. `list` marks this benign overlap with `⊕`; the Skill Board shows the
+same marker and keeps it neutral. Overlap from *different* Sources is a
+conflict: `enable` and the Skill Board reject it with a resolution hint in both
+directions (project and `--global`).
 
 **Cache invariant**: only `sync` and `source update` may *update* already
 cached content. `enable <repo> <name>` and `source add` may clone a missing
