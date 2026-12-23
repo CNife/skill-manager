@@ -20,17 +20,17 @@ jobs:
 
       - name: Install just
         uses: extractions/setup-just@v2
-
       - name: Install Blood v0.0.19
         run: |
-          BLOOD_VERSION="v0.0.19"
-          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}"
-          ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          BLOOD_TAG="v0.0.19"
+          BLOOD_VER="0.0.19"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_TAG}"
+          ASSET="blood-${BLOOD_VER}-linux-x86_64.tar.gz"
           DL="$RUNNER_TEMP/blood"
           mkdir -p "$DL" "$HOME/.local/blood"
           curl -fsSL "${BASE_URL}/${ASSET}" -o "${DL}/${ASSET}"
-          curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${DL}/SHA256SUMS"
-          (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS)
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${DL}/SHA256SUMS.txt"
+          (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS.txt)
           tar -xzf "${DL}/${ASSET}" -C "$HOME/.local/blood"
           echo "$HOME/.local/blood" >> "$GITHUB_PATH"
 
@@ -45,10 +45,13 @@ jobs:
         include:
           - os: ubuntu-latest
             target: linux-x86_64
+            blood_target: linux-x86_64
           - os: ubuntu-24.04-arm
             target: linux-arm64
+            blood_target: linux-arm64
           - os: macos-15
             target: darwin-arm64
+            blood_target: macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -74,20 +77,20 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang
-
       - name: Install Blood v0.0.19
         run: |
-          BLOOD_VERSION="v0.0.19"
-          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}"
-          ASSET="blood-${BLOOD_VERSION}-${{ matrix.target }}.tar.gz"
+          BLOOD_TAG="v0.0.19"
+          BLOOD_VER="0.0.19"
+          BASE_URL="https://github.com/anomalyco/blood/releases/download/${BLOOD_TAG}"
+          ASSET="blood-${BLOOD_VER}-${{ matrix.blood_target }}.tar.gz"
           DL="$RUNNER_TEMP/blood"
           mkdir -p "$DL" "$HOME/.local/blood"
           curl -fsSL "${BASE_URL}/${ASSET}" -o "${DL}/${ASSET}"
-          curl -fsSL "${BASE_URL}/SHA256SUMS" -o "${DL}/SHA256SUMS"
+          curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${DL}/SHA256SUMS.txt"
           if command -v sha256sum >/dev/null 2>&1; then
-            (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS)
+            (cd "$DL" && sha256sum --ignore-missing -c SHA256SUMS.txt)
           else
-            expected="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1; exit }' "$DL/SHA256SUMS")"
+            expected="$(awk -v f="$ASSET" '$2 == f || $2 == "*" f { print $1; exit }' "$DL/SHA256SUMS.txt")"
             actual="$(shasum -a 256 "${DL}/${ASSET}" | awk '{ print $1 }')"
             if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
               echo "Checksum mismatch for ${ASSET}: expected ${expected}, got ${actual}"
