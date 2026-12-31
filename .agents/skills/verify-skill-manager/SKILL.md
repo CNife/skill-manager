@@ -7,6 +7,10 @@ description: 验证 skill-manager 的真实用户表面（AXI 纯 TOON 非 TTY �
 
 本技能通过本仓库构建的 Blood 原生二进制 `dist/skill-manager`（由 `just build` 产出，也可用环境变量 `SKILL_MANAGER_BIN` 显式指定）驱动真实应用，在完全隔离的临时沙箱中走完用户路径并保留证据。驱动任何功能前，先读 [features/README.md](./features/README.md) 索引，再按对应功能文件作为执行配方。
 
+## PR 前快速真实远端冒烟
+
+提交 PR 前需要真实 GitHub 验证时，直接按 [features/sync-and-links.md](./features/sync-and-links.md) 的 `sync-github-live` 执行：以 `--mode github` 对 `CNife/skill-manager` 自身（声明 `path: ".agents/skills/verify-skill-manager"`）做真实 HTTPS 克隆、同步与 5 项断言；源管理路径见 [features/source-management.md](./features/source-management.md) 的 `source-github-live`。两条配方均直接对 `CNife/skill-manager` 执行。
+
 执行入口是本技能自带的可执行 helper：
 
 ```bash
@@ -27,7 +31,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
 ```
 
 - 默认 `--mode offline`：在沙箱内种下三个带 `uploadpack.allowFilter=true` 的本地 bare Git 仓库（`acme/alpha`、`acme/beta`、`acme/root-only`），并在沙箱 `$HOME/.gitconfig` 写入 `url.file://<sandbox>/remotes/.insteadOf = https://github.com/`，使真实 `skill-manager` 与真实 `git clone --filter=blob:none --sparse` 离线确定性运行。
-- 联网验证使用 `--mode github`：不写入 `insteadOf`，直接走真实 `https://github.com/CNife/skill-manager-e2e-fixture.git`。
+- 联网验证使用 `--mode github`：不写入 `insteadOf`，直接走真实 `https://github.com/CNife/skill-manager.git`，技能路径为 `.agents/skills/verify-skill-manager`。
 - 二进制已存在时可附加 `--no-sync` 跳过 `just build`；显式设置 `SKILL_MANAGER_BIN` 时始终使用该二进制。
 
 2. 隔离边界与并发规则：
@@ -105,7 +109,7 @@ export VERIFY_SM_RUN_ID="run-$(date +%s)"
    "$H" inspect --evidence <feature>/state.json
    ```
    核对 `.skill-manager.json` 内容、`.agents/skills/<name>` 是否为符号链接及其 `readlink` 目标与 `SKILL.md` 首行、`config.json` 中记录的 commit 与缓存 `HEAD` 一致，以及稀疏工作树文件集合。
-3. **如实标注本地替身边界**：`--mode offline` 使用本地 `file://` bare 仓库加 `insteadOf` 作为 GitHub HTTPS 远端的本地替身。凡仅在 `offline` 模式跑过的步骤，汇报时必须标明替身跳过的真实网络环节（DNS 解析、TLS 握手、GitHub HTTPS 匿名克隆与远端 partial-clone 协商）；这些网络环节须在 `--mode github` 下对 `CNife/skill-manager-e2e-fixture` 实测通过后方可记为已验证。
+3. **如实标注本地替身边界**：`--mode offline` 使用本地 `file://` bare 仓库加 `insteadOf` 作为 GitHub HTTPS 远端的本地替身。凡仅在 `offline` 模式跑过的步骤，汇报时必须标明替身跳过的真实网络环节（DNS 解析、TLS 握手、GitHub HTTPS 匿名克隆与远端 partial-clone 协商）；这些网络环节须在 `--mode github` 下对 `CNife/skill-manager` 按 `features/sync-and-links.md` 的 `sync-github-live` 实测通过后方可记为已验证。
 
 ## Cleanup
 

@@ -4,6 +4,9 @@ default:
 version:
     bash scripts/gen-version.sh
 
+setup-hooks:
+    git config core.hooksPath .githooks
+
 lint:
     blood check --all-errors
     @out="$(blood lint 2>&1)"; printf '%s\n' "$out" | grep 'warning lint' && exit 1 || true
@@ -20,3 +23,4 @@ release:
     blood build --release -o dist/skill-manager
 
 check: lint test
+    python3 scripts/repo-lint.py

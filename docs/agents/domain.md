@@ -1,3 +1,7 @@
+---
+description: 领域词汇表消费与架构决策遵循方式
+---
+
 # Domain Docs
 
 How engineering workflows should consume this repo's domain glossary and architecture spec when exploring the codebase.

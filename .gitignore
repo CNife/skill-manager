@@ -1,6 +1,5 @@
 .pi/
 .agents/skills/*
-!.agents/skills/e2e-happy-path/
 !.agents/skills/verify-skill-manager/
 
 # Blood store, downloaded deps, and build outputs
@@ -8,7 +7,6 @@
 dist/
 build/
 skill-manager
-skill_manager
 
 # subagent scratch artifacts
 .pi-subagents/

@@ -10,7 +10,7 @@
   - `acme/alpha`（含常规技能 `read`、`write`、`shared`，点目录隐藏技能 `.hidden/secret`，内部技能 `skills/internal-tool`，根文件 `README.md` 及非技能噪声文件 `docs/notes.txt`）
   - `acme/beta`（含同名技能 `shared` 与常规技能 `review`）
   - `acme/root-only`（仓库根含 `SKILL.md` 及资产 `assets/guide.txt`）
-- 真实 GitHub HTTPS 协议验证另建 `--mode github` 实例，对公开仓库 `CNife/skill-manager-e2e-fixture` 运行。
+- 真实 GitHub HTTPS 协议验证另建 `--mode github` 实例，对公开仓库 `CNife/skill-manager` 自身运行（声明 `path: ".agents/skills/verify-skill-manager"`，配方见 `sync-github-live` 与 `source-github-live`）。
 - 执行 `.agents/skills/verify-skill-manager/scripts/control-skill-manager doctor --evidence doctor.json`，要求 `"ok": true`（包含 `dist/skill-manager` 二进制、版本前缀、隔离边界与非 TTY `list` TOON 输出校验）。
 - 禁止驱动宿主机真实 `$HOME`、全局安装的 `~/.local/bin/skill-manager` 或其他并发验证实例。
 
@@ -44,7 +44,7 @@
 ## 功能
 
 - [Source management](./source-management.md) 覆盖 `source add|list|available-skills|update|remove`、稀疏切片与整仓物化、TOON 与 Human 输出，以及 `--mode github` 真实远端克隆。
-- [Sync and links](./sync-and-links.md) 覆盖声明驱动 `sync`、链接创建与幂等、外部链接与本地目录保护，以及 `list` 的 TOON / Human 双轨输出。
+- [Sync and links](./sync-and-links.md) 覆盖声明驱动 `sync`、链接创建与幂等、外部链接与本地目录保护、`--mode github` 真实远端冒烟，以及 `list` 的 TOON / Human 双轨输出。
 - [Enable and disable](./enable-and-disable.md) 覆盖批量原子 `enable`、单源与跨缓存按名解析、歧义拒绝、宽松 `disable`、`--all` 发现，以及无参调用在非 TTY 与 TTY 下以 `usage_error` 拒绝并给出批处理与 Skill Board 引导。
 - [Skill board](./skill-board.md) 覆盖裸 `skill-manager` 的 AXI Home View（非 TTY）、未知旗标与 `--json` 拒绝、`-v`/`-V`/`--version` fast path、TTY Skill Board 的过滤/勾选/换源/取消，以及空缓存保护。
 - [Dual scope and doctor](./dual-scope-and-doctor.md) 覆盖 `--global` 全局作用域、跨作用域 `⊕` 重叠与 `⚠` 冲突拒绝，以及 `doctor` 全景一致性诊断。
