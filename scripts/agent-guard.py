@@ -67,7 +67,7 @@ def git_invocations(command: str):
                 yield rest[pos], rest[pos + 1 :]
 
 
-def has_no_verify(args: list[str]) -> bool:
+def has_no_verify(subcommand: str, args: list[str]) -> bool:
     value_options = {
         "-m",
         "-F",
@@ -94,6 +94,8 @@ def has_no_verify(args: list[str]) -> bool:
         if skip_next:
             skip_next = False
             continue
+        if arg == "--":
+            break
         if arg in value_options:
             skip_next = True
             continue
@@ -101,7 +103,7 @@ def has_no_verify(args: list[str]) -> bool:
             continue
         if arg == "--no-verify" or arg.startswith("--no-verify="):
             return True
-        if arg.startswith("-") and not arg.startswith("--"):
+        if subcommand == "commit" and arg.startswith("-") and not arg.startswith("--"):
             for index, char in enumerate(arg[1:], start=1):
                 if char == "n":
                     return True
@@ -114,24 +116,25 @@ def has_no_verify(args: list[str]) -> bool:
 
 def check_bash(command: str, blocks: list[str]) -> None:
     for subcommand, args in git_invocations(command):
-        if has_no_verify(args):
+        if has_no_verify(subcommand, args):
+            flag_hint = "--no-verify 或 -n" if subcommand == "commit" else "--no-verify"
             blocks.append(
-                f"拦截 git {subcommand} --no-verify/-n：移除 --no-verify 或 -n 后重试，让 .githooks/pre-commit 与 just check 正常执行。"
-            )
-    if "src/version.blood" in command:
-        write_action = re.search(
-            r"(>|tee\b|sed\s+-i|perl\s+-i|truncate\b|cp\b|mv\b|rm\b|python3?\b|\bopen\s*\()",
-            command,
-        )
-        restore_action = re.search(
-            r"\bgit\s+(?:-\S+\s+)*(?:checkout|restore)\b",
-            command,
-        )
-        if write_action and not restore_action:
-            blocks.append(
-                "拦截手改 src/version.blood：运行 bash scripts/gen-version.sh，或发布流程设置 SKILL_MANAGER_VERSION 后由脚本生成。"
+                f"拦截 git {subcommand} 的绕过验证参数：移除 {flag_hint} 后重试，让 .githooks/pre-commit 与 just check 正常执行。"
             )
     for segment in split_segments(command):
+        if "src/version.blood" in segment:
+            write_action = re.search(
+                r"(>|tee\b|sed\s+-i|perl\s+-i|truncate\b|cp\b|mv\b|rm\b|python3?\b|\bopen\s*\()",
+                segment,
+            )
+            restore_action = re.search(
+                r"(?:^|[;&|]\s*)git\s+(?:-\S+\s+)*(?:checkout|restore)\b",
+                segment.strip(),
+            )
+            if write_action and not restore_action:
+                blocks.append(
+                    "拦截手改 src/version.blood：运行 bash scripts/gen-version.sh，或发布流程设置 SKILL_MANAGER_VERSION 后由脚本生成。"
+                )
         tokens = strip_wrappers(tokenize(segment))
         if not tokens:
             continue
@@ -142,7 +145,7 @@ def check_bash(command: str, blocks: list[str]) -> None:
         if tokens[0] == "killall" or (
             tokens[0] == "pkill"
             and any(
-                arg == "-f"
+                arg in {"-f", "--full"}
                 or (arg.startswith("-") and not arg.startswith("--") and "f" in arg[1:])
                 for arg in tokens[1:]
             )

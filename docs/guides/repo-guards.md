@@ -48,7 +48,7 @@ description: 仓库机械守卫检查项、Git Hooks 与 Agent 前置拦截规�
 
 | 拦截对象 | 修复方式 |
 |---|---|
-| `git commit` / `git push` 带 `--no-verify` 或 `-n` | 移除参数后重新执行，让 pre-commit 与校验运行 |
+| `git commit` 带 `--no-verify` 或 `-n`，或 `git push` 带 `--no-verify` | 移除参数后重新执行，让 pre-commit 与校验运行（`git push -n` 为 dry run 不拦截） |
 | 编辑 `src/version.blood` | 运行 `bash scripts/gen-version.sh`，或发布流程设置 `SKILL_MANAGER_VERSION` |
 | 验证时裸调全局 `skill-manager` | 使用 `control-skill-manager` 的 `cli` / `tty-run` 子命令 |
 | `pkill -f` 或 `killall` | 使用 `control-skill-manager cleanup` 或当前实例的 `tmux -S <sandbox>/tmux.sock kill-server` |

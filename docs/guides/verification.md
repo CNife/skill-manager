@@ -35,19 +35,21 @@ description: 验证取证契约、目录测试路由与修 Bug 先证伪流程
 | `docs/`、`AGENTS.md`、`REVIEW.md` | `python3 scripts/repo-lint.py`；`just check` |
 | 任意提交 | `just check` |
 
+当前主干尚未提供 `scripts/test-plan.py`、`just test-plan`、`scripts/prove-fix.py` 与 `.github/workflows/prove.yml`；下述目录测试计划与先证伪入口在 PR 2 落地后生效。PR 1 阶段以 `blood test <target>`、`just check` 与 `scripts/repo-lint.py` 执行目录定向验证。
+
 约定：
 
 - 定向测试使用 `blood test <target>`，例如 `blood test skill_manager.render_tests`；不得只跑全量测试替代目标用例。
 - `just check` 汇总 `blood check --all-errors`、`blood lint`、`blood test` 与 `python3 scripts/repo-lint.py`。
-- 目录驱动测试计划入口为 `scripts/test-plan.py`（`just test-plan`），按改动目录输出应跑的目标与命令。
+- 目录驱动测试计划入口为 `scripts/test-plan.py`（`just test-plan`，PR 2 提供），按改动目录输出应跑的目标与命令。
 
 ## 修 Bug 先证伪流程
 
-修 Bug 的 PR 先复现失败，再提交修复：
+修 Bug 的 PR 先复现失败，再提交修复。下列第 2 步的自动证伪工具与第 3 步的工作流在 PR 2 落地；入口落地前按第 1、3、4 步人工复现并把证据写入 PR：
 
 1. **复现**：在修复前用真实用户表面或最小集成测试记录失败命令、退出码与关键输出，确认失败原因来自代码路径。
-2. **证伪**：通过 `scripts/prove-fix.py` 验证同一用例在修复前失败、修复后通过。
-3. **修复**：在分支提交修复，PR 标题必须以 `fix:` 或 `fix(<scope>):` 开头，触发 `.github/workflows/prove.yml`。
+2. **证伪**：PR 2 落地后通过 `scripts/prove-fix.py` 验证同一用例在修复前失败、修复后通过。
+3. **修复**：在分支提交修复，PR 标题必须以 `fix:` 或 `fix(<scope>):` 开头；PR 2 落地后由 `.github/workflows/prove.yml` 触发证伪步骤。
 4. **回填证据**：把修复前后的命令、退出码、关键输出与 commit SHA 写入 PR 的 Validation 与 Evidence 节。
 
 `Prove: N/A` 仅用于证伪不适用的情况（例如纯文档或配置改动、依赖外部服务无法自动复现的故障）。使用时必须在 PR 正文写明 `Prove: N/A: <原因>`，并附真实用户表面的复现证据；原因与证据缺一即视为未完成验证。

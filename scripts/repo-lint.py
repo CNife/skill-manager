@@ -72,7 +72,7 @@ def git_output(*args: str) -> str:
 def repo_files(staged: bool) -> list[str]:
     if staged:
         raw = git_output("ls-files", "-z")
-        return sorted(p for p in raw.split("\0") if p and (ROOT / p).is_file())
+        return sorted(p for p in raw.split("\0") if p)
     raw = git_output("ls-files", "-z", "--cached", "--others", "--exclude-standard")
     return sorted(
         p for p in raw.split("\0") if p and (ROOT / p).is_file() and not (ROOT / p).is_symlink()
@@ -120,11 +120,34 @@ def iter_lines(paths: list[str], staged: bool):
             yield path, lineno, line
 
 
-def read_lines(path: str) -> list[str]:
+def read_text(path: str, staged: bool) -> str:
+    if staged:
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "show", f":{path}"],
+            capture_output=True,
+        )
+        if result.returncode != 0:
+            return ""
+        return result.stdout.decode("utf-8", errors="ignore")
     file_path = ROOT / path
     if not file_path.is_file():
-        return []
-    return file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        return ""
+    return file_path.read_text(encoding="utf-8", errors="ignore")
+
+
+def read_lines(path: str, staged: bool) -> list[str]:
+    return read_text(path, staged).splitlines()
+
+
+def repo_path_exists(path: str, file_set: set[str], staged: bool) -> bool:
+    if path in file_set:
+        return True
+    prefix = path.rstrip("/") + "/"
+    if any(item.startswith(prefix) for item in file_set):
+        return True
+    if staged:
+        return False
+    return (ROOT / path).exists()
 
 
 def add_violation(
@@ -139,10 +162,13 @@ def add_violation(
 
 
 def check_agents_size(
+    files: list[str],
+    staged: bool,
     violations: list[tuple[str, int, str, str, str]],
 ) -> None:
+    file_set = set(files)
     for rel, limit in AGENTS_LIMITS.items():
-        if not (ROOT / rel).is_file():
+        if rel not in file_set:
             add_violation(
                 violations,
                 rel,
@@ -152,7 +178,7 @@ def check_agents_size(
                 f"git checkout HEAD -- {rel}",
             )
             continue
-        count = len(read_lines(rel))
+        count = len(read_lines(rel, staged))
         if count > limit:
             add_violation(
                 violations,
@@ -180,12 +206,14 @@ def check_no_claude_md(
 
 
 def check_docs_frontmatter(
-    files: list[str], violations: list[tuple[str, int, str, str, str]]
+    files: list[str],
+    staged: bool,
+    violations: list[tuple[str, int, str, str, str]],
 ) -> None:
     for path in files:
         if not path.startswith("docs/") or not path.endswith(".md"):
             continue
-        lines = read_lines(path)
+        lines = read_lines(path, staged)
         has_frontmatter = (
             len(lines) >= 3
             and lines[0].strip() == "---"
@@ -238,8 +266,11 @@ def markdown_link_targets(lines: list[str]):
 
 
 def check_docs_links_and_root_index(
-    files: list[str], violations: list[tuple[str, int, str, str, str]]
+    files: list[str],
+    staged: bool,
+    violations: list[tuple[str, int, str, str, str]],
 ) -> None:
+    file_set = set(files)
     link_files = [
         path
         for path in files
@@ -248,7 +279,7 @@ def check_docs_links_and_root_index(
         or (path.startswith(".agents/skills/") and path.endswith(".md"))
     ]
     for path in link_files:
-        lines = read_lines(path)
+        lines = read_lines(path, staged)
         for lineno, target in markdown_link_targets(lines):
             if not target or target.startswith("#") or target.startswith("/"):
                 continue
@@ -257,13 +288,14 @@ def check_docs_links_and_root_index(
             link_path = unquote(target.split("#", 1)[0])
             if not link_path:
                 continue
-            resolved = ((ROOT / path).parent / link_path).resolve()
-            if resolved.exists():
+            resolved_rel = os.path.normpath(
+                str((Path(path).parent / link_path).as_posix())
+            ).replace(os.sep, "/")
+            if resolved_rel.startswith("../") or resolved_rel == "..":
+                resolved_rel = str(((ROOT / path).parent / link_path).resolve())
+            if repo_path_exists(resolved_rel, file_set, staged):
                 continue
-            try:
-                display = str(resolved.relative_to(ROOT.resolve()))
-            except ValueError:
-                display = str(resolved)
+            display = resolved_rel
             fix_cmd = f"mkdir -p {display}" if link_path.endswith("/") else f"touch {display}"
             add_violation(
                 violations,
@@ -274,7 +306,7 @@ def check_docs_links_and_root_index(
                 fix_cmd,
             )
 
-    agents_text = "\n".join(read_lines("AGENTS.md"))
+    agents_text = "\n".join(read_lines("AGENTS.md", staged))
     for entry in REQUIRED_AGENTS_INDEX:
         if entry not in agents_text:
             add_violation(
@@ -288,7 +320,9 @@ def check_docs_links_and_root_index(
 
 
 def check_skill_contract(
-    files: list[str], violations: list[tuple[str, int, str, str, str]]
+    files: list[str],
+    staged: bool,
+    violations: list[tuple[str, int, str, str, str]],
 ) -> None:
     file_set = set(files)
     skill_dirs = sorted(
@@ -316,7 +350,7 @@ def check_skill_contract(
             continue
         if Path(path).name == "README.md":
             continue
-        lines = read_lines(path)
+        lines = read_lines(path, staged)
         headings: list[tuple[int, str]] = []
         fence: str | None = None
         for lineno, line in enumerate(lines, start=1):
@@ -365,7 +399,7 @@ def check_generated_version(
             1,
             "generated-version",
             "src/version.blood 由 scripts/gen-version.sh 生成，日常提交禁止修改",
-            "git restore --staged src/version.blood && git checkout -- src/version.blood",
+            "git restore --staged src/version.blood  # 仅撤销暂存；确认丢弃工作区改动后再执行 git checkout -- src/version.blood",
         )
 
 
@@ -483,11 +517,11 @@ def main() -> int:
     line_scope = staged_files if args.staged else files
     violations: list[tuple[str, int, str, str, str]] = []
 
-    check_agents_size(violations)
+    check_agents_size(files, args.staged, violations)
     check_no_claude_md(files, violations)
-    check_docs_frontmatter(files, violations)
-    check_docs_links_and_root_index(files, violations)
-    check_skill_contract(files, violations)
+    check_docs_frontmatter(files, args.staged, violations)
+    check_docs_links_and_root_index(files, args.staged, violations)
+    check_skill_contract(files, args.staged, violations)
     if args.staged:
         check_generated_version(violations)
     check_no_fixed_sleep(line_scope, args.staged, violations)
