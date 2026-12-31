@@ -17,7 +17,7 @@ jobs:
         env:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
-          if [[ "$TITLE" =~ ^fix(\([^)]+\))?!?: ]]; then
+          if printf '%s\n' "$TITLE" | grep -Eq '^fix(\([^)]+\))?!?:'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
