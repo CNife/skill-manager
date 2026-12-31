@@ -157,11 +157,12 @@ def main() -> int:
     root = Path(args.root).resolve()
     base = resolve_rev(root, args.base_opt or args.base_positional)
     head = git_output(root, "rev-parse", "HEAD").strip()
-    paths = changed_paths(root, base)
+    ancestor = git_output(root, "merge-base", base, "HEAD").strip() or base
+    paths = changed_paths(root, ancestor)
     test_files = [path for path in paths if is_test_source(path)]
     sources = [path for path in paths if is_non_test_source(path)]
 
-    print(f"prove-fix: base={base} head={head}")
+    print(f"prove-fix: base={ancestor} head={head}")
     print(f"sources: {sources!r}")
     print(f"tests: {test_files!r}")
 
@@ -193,7 +194,7 @@ def main() -> int:
             print(head_output.rstrip())
             return 1
 
-        restore_base_sources(root, workdir, base, sources)
+        restore_base_sources(root, workdir, ancestor, sources)
         reverted_code, reverted_output = run_blood_test(workdir, test_files)
         print_summary("step2-reverted", summarize(reverted_output))
         if reverted_code == 0:

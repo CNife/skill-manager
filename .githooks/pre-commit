@@ -6,6 +6,13 @@ cd "$ROOT"
 
 python3 scripts/repo-lint.py --staged
 
+if git diff --cached --name-only -- 'src/' '.ael/' | grep -q .; then
+  if git diff --name-only -- 'src/' '.ael/' | grep -q .; then
+    echo "pre-commit: 存在未暂存的 src/ 或 .ael/ 修改，请先 git add 或 stash 后再提交" >&2
+    exit 1
+  fi
+fi
+
 if git diff --cached --name-only -- 'src/*.blood' | grep -q .; then
   blood check --all-errors
 fi
