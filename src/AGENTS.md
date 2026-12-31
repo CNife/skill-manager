@@ -6,7 +6,7 @@
 
 - Core 组件（`config`、`links`、`paths`、`results`、`scanner`、`sources`、`toon` 等）不得依赖 Surface 组件。
 - Surface 组件（`main`、`commands`、`render`、`board`、`board_ui`）只负责入口、命令编排与输出呈现，不得复制 Core 业务规则。
-- 新增或调整组件依赖时同步更新 `.ael/system.k` 与 `.ael/ael.lock`，并运行 `ael check --strict --depth`。
+- 新增或调整组件依赖时同步更新 `.ael/system.k` 与 `.ael/ael.pins`，并运行 `ael check --strict`。
 - 跨层数据只通过 Core 暴露的类型与函数传递。
 
 ## 界面设计变量真源
@@ -26,5 +26,5 @@
 ## 局部测试
 
 - 快速编译与静态检查：`blood check --all-errors`。
-- 局部测试：`blood test <target>`（例如 `blood test skill_manager.render_tests`），不得仅凭全量测试替代目标用例。
-- 全量入口：`just check`（含 `blood check --all-errors`、`blood lint`、`blood test` 与 `python3 scripts/repo-lint.py`）。
+- 局部测试：`blood test <target>`（例如 `blood test skill_manager.render`），不得仅凭全量测试替代目标用例。
+- 全量入口：`just check`（含 `blood check --all-errors`、`blood lint`（含 `--dead`）、`blood test`、`python3 scripts/repo-lint.py` 与 `ael check --strict`）。

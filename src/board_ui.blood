@@ -6,32 +6,32 @@ pub fn board_section_title(group: skill_manager.board.BoardGroup) -> str {
     let n: u64 = group.rows.len()
     let repo: Option<str> = group.repo.clone()
     if repo is .Some(name) {
-        return "── ${name} (${n}) ──"
+        return "${skill_manager.style.RULE_SEP} ${name} (${n}) ${skill_manager.style.RULE_SEP}"
     }
-    "── declared · not in cache (${n}) ──"
+    "${skill_manager.style.RULE_SEP} declared ${skill_manager.style.SYM_DOT} not in cache (${n}) ${skill_manager.style.RULE_SEP}"
 }
 
 pub fn board_row_title(row: skill_manager.board.BoardRow) -> str {
     let mark: str = if row.global_conflict {
-        "⚠ "
+        "${skill_manager.style.MARK_GLOBAL_CONFLICT} "
     } else if row.enabled_globally {
-        "⊕ "
+        "${skill_manager.style.MARK_GLOBAL_SAME} "
     } else {
         ""
     }
     let title: str = "${mark}${row.name}"
     if !row.available {
-        return "${title}  ·  ${row.repo}"
+        return "${title}  ${skill_manager.style.SYM_DOT}  ${row.repo}"
     }
     if row.declared {
         if row.link == "broken" {
-            return "${title}  ·  link broken"
+            return "${title}  ${skill_manager.style.SYM_DOT}  link broken"
         }
         if row.link == "unlinked" {
-            return "${title}  ·  not linked"
+            return "${title}  ${skill_manager.style.SYM_DOT}  not linked"
         }
         if row.link == "external" {
-            return "${title}  ·  link outside this manager"
+            return "${title}  ${skill_manager.style.SYM_DOT}  link outside this manager"
         }
     }
     title
@@ -60,7 +60,7 @@ pub fn board_row_description(row: skill_manager.board.BoardRow) -> str {
     if !row.description.is_empty() {
         parts.push(row.description.clone())
     }
-    std.text.join(parts, "  ·  ")
+    std.text.join(parts, "  ${skill_manager.style.SYM_DOT}  ")
 }
 
 pub fn clean_description(text: str) -> str {
@@ -115,24 +115,12 @@ pub fn clean_description(text: str) -> str {
     out
 }
 
-pub fn display_width(text: str) -> u64 {
-    let total: u64 = 0
-    let i: u64 = 0
-    let n: u64 = text.len()
-    while i < n {
-        let d: std.text.Decoded = std.text.decode_char(text, i)
-        total += std.text.char_width(d.c)
-        i += d.len
-    }
-    total
-}
-
 pub fn truncate_description(text: str, available_cols: u64) -> str {
     if available_cols < 2u64 {
         return ""
     }
     let cleaned = clean_description(text)
-    if display_width(cleaned) <= available_cols {
+    if skill_manager.style.display_width(cleaned) <= available_cols {
         return cleaned
     }
     let budget: u64 = available_cols - 1u64
@@ -407,7 +395,7 @@ pub fn BoardUiState.header_text(s: BoardUiState) -> str {
     } else {
         ""
     }
-    "${base}${state} (type · ↑↓ · space · enter=apply · Esc/Ctrl-C)"
+    "${base}${state} (type ${skill_manager.style.SYM_DOT} ↑↓ ${skill_manager.style.SYM_DOT} space ${skill_manager.style.SYM_DOT} enter=apply ${skill_manager.style.SYM_DOT} Esc/Ctrl-C)"
 }
 
 pub fn draw_board_state<Msg>(mut v: tui.View<Msg>, s: BoardUiState) {
@@ -474,7 +462,7 @@ pub fn draw_board_state<Msg>(mut v: tui.View<Msg>, s: BoardUiState) {
                         v.span(e.title)
                     }
                     if is_pointed && !e.description.is_empty() {
-                        let used: u64 = 3u64 + 2u64 + display_width(e.title)
+                        let used: u64 = 3u64 + 2u64 + skill_manager.style.display_width(e.title)
                         let gap: u64 = 2u64
                         let avail: u64 = if cols > used + gap { cols - used - gap } else { 0u64 }
                         let desc: str = truncate_description(e.description, avail)

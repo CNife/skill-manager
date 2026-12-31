@@ -18,6 +18,9 @@ main = ael.Component("main") {
         ael.Use(ref.component("board_ui")) { purpose = "Run the interactive TTY Skill Board" }
         ael.Use(ref.component("version")) { purpose = "Emit the compile-time version on the fast path" }
     ]
+    forbids = [
+        ael.Forbid(ref.component("style")) { reason = "Entrypoint must not render styled output directly" }
+    ]
 }
 
 cli_parse = ael.Component("cli_parse") {
@@ -34,6 +37,7 @@ cli_parse = ael.Component("cli_parse") {
         ael.Forbid(ref.component("render")) { reason = "Argument parsing must not render command output" }
         ael.Forbid(ref.component("toon")) { reason = "Argument parsing must not encode output documents" }
         ael.Forbid(ref.component("board_ui")) { reason = "Argument parsing must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Argument parsing must not depend on presentation constants" }
     ]
 }
 
@@ -55,6 +59,7 @@ commands = ael.Component("commands") {
         ael.Forbid(ref.component("cli_parse")) { reason = "Use cases receive validated arguments and must not parse argv" }
         ael.Forbid(ref.component("toon")) { reason = "Use cases return structured results; encoding belongs to main/toon" }
         ael.Forbid(ref.component("board_ui")) { reason = "Use cases must not depend on interactive UI rendering" }
+        ael.Forbid(ref.component("style")) { reason = "Use cases must not depend on presentation constants" }
     ]
 }
 
@@ -70,6 +75,7 @@ config = ael.Component("config") {
         ael.Forbid(ref.component("render")) { reason = "Domain model must not depend on presentation layer" }
         ael.Forbid(ref.component("toon")) { reason = "Domain model must not depend on output encoding" }
         ael.Forbid(ref.component("board_ui")) { reason = "Domain model must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Domain model must not depend on presentation constants" }
     ]
     preserves = [ref.invariant("unique-single-segment-skill-names")]
 }
@@ -86,6 +92,7 @@ paths = ael.Component("paths") {
         ael.Forbid(ref.component("render")) { reason = "Path resolution must not depend on presentation" }
         ael.Forbid(ref.component("toon")) { reason = "Path resolution must not depend on output encoding" }
         ael.Forbid(ref.component("board_ui")) { reason = "Path resolution must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Path resolution must not depend on presentation constants" }
     ]
 }
 
@@ -106,6 +113,7 @@ sources = ael.Component("sources") {
         ael.Forbid(ref.component("render")) { reason = "Source cache must not emit formatted presentation output directly" }
         ael.Forbid(ref.component("toon")) { reason = "Source cache must not encode output documents" }
         ael.Forbid(ref.component("board_ui")) { reason = "Source cache must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Source cache must not depend on presentation constants" }
     ]
 }
 
@@ -125,6 +133,7 @@ scanner = ael.Component("scanner") {
         ael.Forbid(ref.component("render")) { reason = "Scanner must not depend on presentation" }
         ael.Forbid(ref.component("toon")) { reason = "Scanner must not encode output documents" }
         ael.Forbid(ref.component("board_ui")) { reason = "Scanner must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Scanner must not depend on presentation constants" }
     ]
 }
 
@@ -145,6 +154,7 @@ links = ael.Component("links") {
         ael.Forbid(ref.component("render")) { reason = "Link primitives must not depend on presentation" }
         ael.Forbid(ref.component("toon")) { reason = "Link primitives must not encode output documents" }
         ael.Forbid(ref.component("board_ui")) { reason = "Link primitives must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Link primitives must not depend on presentation constants" }
     ]
     preserves = [ref.invariant("sync-never-overwrites-external-entries")]
 }
@@ -165,6 +175,7 @@ board = ael.Component("board") {
         ael.Forbid(ref.component("render")) { reason = "Board model must not depend on presentation rendering" }
         ael.Forbid(ref.component("toon")) { reason = "Board model must not encode output documents" }
         ael.Forbid(ref.component("board_ui")) { reason = "Board model must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Board model must not depend on presentation constants" }
     ]
     preserves = [ref.invariant("board-plan-validated-before-write")]
 }
@@ -181,6 +192,7 @@ results = ael.Component("results") {
         ael.Forbid(ref.component("render")) { reason = "Result DTOs must not depend on presentation" }
         ael.Forbid(ref.component("toon")) { reason = "Result DTOs must not depend on output encoding" }
         ael.Forbid(ref.component("board_ui")) { reason = "Result DTOs must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "Result DTOs must not depend on presentation constants" }
     ]
 }
 
@@ -198,7 +210,13 @@ toon = ael.Component("toon") {
         ael.Forbid(ref.component("links")) { reason = "Encoder must not mutate symlinks" }
         ael.Forbid(ref.component("render")) { reason = "TOON encoder must not depend on TTY rendering" }
         ael.Forbid(ref.component("board_ui")) { reason = "Encoder must not depend on interactive UI" }
+        ael.Forbid(ref.component("style")) { reason = "TOON encoder must not depend on presentation constants" }
     ]
+}
+
+style = ael.Component("style") {
+    title = "Terminal Style & Shared Symbols"
+    statement = "Single source of truth for terminal SGR codes, paint rendering, shared UI symbols, and display width used by the TTY renderer and Skill Board."
 }
 
 render = ael.Component("render") {
@@ -207,6 +225,7 @@ render = ael.Component("render") {
     uses = [
         ael.Use(ref.component("results")) { purpose = "Format typed command result DTOs for stdout" }
         ael.Use(ref.component("paths")) { purpose = "Abbreviate display paths relative to cwd or home" }
+        ael.Use(ref.component("style")) { purpose = "Share terminal styles, symbols, paint, and display width" }
     ]
     forbids = [
         ael.Forbid(ref.component("main")) { reason = "Renderer must not call back into the entrypoint" }
@@ -224,6 +243,7 @@ board_ui = ael.Component("board_ui") {
     statement = "Full-screen TTY Skill Board built on pkg/tui, pkg/terminal, and pkg/ansi: source-grouped rows, live filtering, Space toggling with same-name exclusivity, unsaved +N −M preview, atomic Enter submit, and Esc/Ctrl-C cancellation."
     uses = [
         ael.Use(ref.component("board")) { purpose = "Display board sections, row states, descriptions, and cross-scope markers" }
+        ael.Use(ref.component("style")) { purpose = "Share cross-scope markers, separators, and display width" }
     ]
     forbids = [
         ael.Forbid(ref.component("main")) { reason = "Board UI must not invoke the entrypoint" }
@@ -253,7 +273,13 @@ version = ael.Component("version") {
         ael.Forbid(ref.component("toon")) { reason = "Version constant is a leaf with no dependencies" }
         ael.Forbid(ref.component("render")) { reason = "Version constant is a leaf with no dependencies" }
         ael.Forbid(ref.component("board_ui")) { reason = "Version constant is a leaf with no dependencies" }
+        ael.Forbid(ref.component("style")) { reason = "Version constant is a leaf with no dependencies" }
     ]
+}
+
+tooling = ael.Component("tooling") {
+    title = "Repository Guardrails & Verification Scripts"
+    statement = "Zero-dependency Python scripts for repository linting, agent pre-tool guards, directory test routing, and fix falsification."
 }
 
 # ── Ownership Bindings ────────────────────────────────────────────────────────
@@ -268,7 +294,10 @@ bind_cli_parse = impl.Bind(ref.component("cli_parse")) {
     ]
 }
 bind_commands = impl.Bind(ref.component("commands")) {
-    owns = [impl.glob("src/commands.blood")]
+    owns = [
+        impl.glob("src/commands.blood")
+        impl.glob("src/commands_tests.blood")
+    ]
 }
 bind_config = impl.Bind(ref.component("config")) {
     owns = [impl.glob("src/config.blood")]
@@ -323,6 +352,12 @@ bind_board_ui = impl.Bind(ref.component("board_ui")) {
 }
 bind_version = impl.Bind(ref.component("version")) {
     owns = [impl.glob("src/version.blood")]
+}
+bind_style = impl.Bind(ref.component("style")) {
+    owns = [impl.glob("src/style.blood")]
+}
+bind_tooling = impl.Bind(ref.component("tooling")) {
+    owns = [impl.glob("scripts/*.py")]
 }
 
 # ── Architectural Decisions (migrated from docs/adr/0001..0013) ───────────────

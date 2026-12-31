@@ -1,0 +1,33 @@
+namespace skill_manager.style
+
+pub const STYLE_SUCCESS: str = "32"
+pub const STYLE_DANGER: str = "31"
+pub const STYLE_WARNING: str = "33"
+pub const STYLE_ACCENT: str = "36"
+pub const STYLE_MUTED: str = "2"
+pub const STYLE_TITLE: str = "1"
+pub const STYLE_HEADER: str = "1;36"
+pub const ESC_CLEAR_LINE: str = "\u{1b}[2K"
+
+pub const MARK_GLOBAL_SAME: str = "⊕"
+pub const MARK_GLOBAL_CONFLICT: str = "⚠"
+pub const SYM_OK: str = "✓"
+pub const SYM_ERR: str = "✗"
+pub const SYM_DOT: str = "·"
+pub const RULE_SEP: str = "──"
+
+pub fn paint(s: str, code: str, color: bool) -> str {
+    if !color || code.is_empty() {
+        return s.clone()
+    }
+    let out: str = "\u{1b}["
+    out.push(code)
+    out.push("m")
+    out.push(s)
+    out.push("\u{1b}[0m")
+    out
+}
+
+pub fn display_width(s: str) -> u64 {
+    std.text.str_width(s)
+}

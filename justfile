@@ -10,6 +10,7 @@ setup-hooks:
 lint:
     blood check --all-errors
     @out="$(blood lint 2>&1)"; printf '%s\n' "$out" | grep 'warning lint' && exit 1 || true
+    @dead="$(blood lint --dead 2>&1 || true)"; bad="$(printf '%s\n' "$dead" | grep -E '^  .*  src/' || true)"; if [ -n "$bad" ]; then printf '%s\n' "$bad"; exit 1; fi
 
 test:
     blood test
@@ -24,3 +25,10 @@ release:
 
 check: lint test
     python3 scripts/repo-lint.py
+    ael check --strict
+
+test-plan *args:
+    python3 scripts/test-plan.py {{args}}
+
+prove-fix base="main":
+    python3 scripts/prove-fix.py --base {{base}}

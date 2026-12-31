@@ -28,28 +28,18 @@ priv struct DoctorGroup {
     problems: Vec<skill_manager.results.DoctorProblem>
 }
 
-priv const GLOBAL_LEGEND: str = "⊕ = also enabled globally, same source   ·   ⚠ = enabled globally from a different source"
-priv const GLOBAL_MARK_LEGEND: str = "⊕ = also enabled globally, same source"
 priv const NO_SKILLS: str = "No skills enabled yet. Run 'skill-manager' for the board or 'skill-manager source available-skills' to discover skills."
 
-pub fn cell_width(s: str) -> u64 {
-    std.text.str_width(s)
+priv fn global_legend() -> str {
+    "${skill_manager.style.MARK_GLOBAL_SAME} = also enabled globally, same source   ${skill_manager.style.SYM_DOT}   ${skill_manager.style.MARK_GLOBAL_CONFLICT} = enabled globally from a different source"
 }
 
-priv fn paint(s: str, code: str, color: bool) -> str {
-    if !color || code.is_empty() {
-        return s.clone()
-    }
-    let out: str = "\u{1b}["
-    out.push(code)
-    out.push("m")
-    out.push(s)
-    out.push("\u{1b}[0m")
-    out
+priv fn global_mark_legend() -> str {
+    "${skill_manager.style.MARK_GLOBAL_SAME} = also enabled globally, same source"
 }
 
 priv fn pad_cell(text: str, width: u64) -> str {
-    let w: u64 = cell_width(text)
+    let w: u64 = skill_manager.style.display_width(text)
     let out: str = text.clone()
     if w < width {
         let extra: u64 = width - w
@@ -94,46 +84,46 @@ priv fn link_action_word(action: str) -> str {
 
 priv fn status_code(word: str) -> str {
     if word == "linked" {
-        return "32"
+        return skill_manager.style.STYLE_SUCCESS
     }
     if word == "broken" {
-        return "31"
+        return skill_manager.style.STYLE_DANGER
     }
     if word == "external" {
-        return "33"
+        return skill_manager.style.STYLE_WARNING
     }
     if word == "unlinked" {
-        return "33"
+        return skill_manager.style.STYLE_WARNING
     }
     ""
 }
 
 priv fn source_status_code(word: str) -> str {
     if word == "cached" {
-        return "32"
+        return skill_manager.style.STYLE_SUCCESS
     }
     if word == "missing" {
-        return "33"
+        return skill_manager.style.STYLE_WARNING
     }
     ""
 }
 
 priv fn mark_code(word: str) -> str {
-    if word == "⊕" {
-        return "36"
+    if word == skill_manager.style.MARK_GLOBAL_SAME {
+        return skill_manager.style.STYLE_ACCENT
     }
-    if word == "⚠" {
-        return "31"
+    if word == skill_manager.style.MARK_GLOBAL_CONFLICT {
+        return skill_manager.style.STYLE_DANGER
     }
     ""
 }
 
 priv fn overlap_mark(enabled_globally: Option<bool>, global_conflict: bool) -> str {
     if global_conflict {
-        return "⚠"
+        return skill_manager.style.MARK_GLOBAL_CONFLICT
     }
     if enabled_globally is .Some(v) && v {
-        return "⊕"
+        return skill_manager.style.MARK_GLOBAL_SAME
     }
     ""
 }
@@ -213,15 +203,15 @@ priv fn render_section(
     width: u64,
 ) -> str {
     let out: str = ""
-    out.push(paint(title, "1", color))
+    out.push(skill_manager.style.paint(title, skill_manager.style.STYLE_TITLE, color))
     out.push("\n")
     let n: u64 = columns.len()
     let widths: Vec<u64> = []
     let foldable: Vec<bool> = []
     for ci in 0..n {
-        let w: u64 = cell_width(columns[ci])
+        let w: u64 = skill_manager.style.display_width(columns[ci])
         for row in rows {
-            let cw: u64 = cell_width(row[ci].text)
+            let cw: u64 = skill_manager.style.display_width(row[ci].text)
             if cw > w {
                 w = cw
             }
@@ -258,7 +248,7 @@ priv fn render_section(
     for ci in 0..n {
         header.push(plain_cell(pad_cell(columns[ci], ws[ci])))
     }
-    render_row(mut out, header, "1;36", color)
+    render_row(mut out, header, skill_manager.style.STYLE_HEADER, color)
     append_border(mut out, "├", "┼", "┤", ws)
     for row in rows {
         let cell_lines: Vec<Vec<str>> = []
@@ -295,7 +285,7 @@ priv fn render_section(
     }
     append_border(mut out, "╰", "┴", "╯", ws)
     if !note.is_empty() {
-        out.push(paint(note, "2", color))
+        out.push(skill_manager.style.paint(note, skill_manager.style.STYLE_MUTED, color))
         out.push("\n")
     }
     out.push("\n")
@@ -315,9 +305,9 @@ priv fn render_row(mut out: str, cells: Vec<Cell>, style: str, color: bool) {
     out.push("│")
     for ci in 0..n {
         let painted: str = if style.is_empty() {
-            paint(cells[ci].text, cells[ci].style, color)
+            skill_manager.style.paint(cells[ci].text, cells[ci].style, color)
         } else {
-            paint(cells[ci].text, style, color)
+            skill_manager.style.paint(cells[ci].text, style, color)
         }
         if n == 1u64 {
             out.push(painted)
@@ -343,9 +333,9 @@ priv fn render_row(mut out: str, cells: Vec<Cell>, style: str, color: bool) {
 priv fn format_outcome(o: Outcome, label_width: u64, action_width: u64, color: bool) -> str {
     let out: str = "  "
     if o.ok {
-        out.push(paint("✓", "32", color))
+        out.push(skill_manager.style.paint(skill_manager.style.SYM_OK, skill_manager.style.STYLE_SUCCESS, color))
     } else {
-        out.push(paint("·", "2", color))
+        out.push(skill_manager.style.paint(skill_manager.style.SYM_DOT, skill_manager.style.STYLE_MUTED, color))
     }
     out.push("  ")
     out.push(pad_cell(o.label, label_width))
@@ -355,11 +345,11 @@ priv fn format_outcome(o: Outcome, label_width: u64, action_width: u64, color: b
     }
     if !o.detail.is_empty() {
         out.push("  ")
-        out.push(paint(o.detail, "2", color))
+        out.push(skill_manager.style.paint(o.detail, skill_manager.style.STYLE_MUTED, color))
     }
     if !o.mark.is_empty() {
         out.push("  ")
-        out.push(paint(o.mark, mark_code(o.mark), color))
+        out.push(skill_manager.style.paint(o.mark, mark_code(o.mark), color))
     }
     out
 }
@@ -371,11 +361,11 @@ priv fn format_outcomes(outcomes: Vec<Outcome>, color: bool) -> str {
     let label_width: u64 = 0u64
     let action_width: u64 = 0u64
     for o in outcomes {
-        let lw: u64 = cell_width(o.label)
+        let lw: u64 = skill_manager.style.display_width(o.label)
         if lw > label_width {
             label_width = lw
         }
-        let aw: u64 = cell_width(o.action)
+        let aw: u64 = skill_manager.style.display_width(o.action)
         if aw > action_width {
             action_width = aw
         }
@@ -475,9 +465,9 @@ pub fn format_list(res: skill_manager.results.ListResult, color: bool, width: u6
         }
     }
     let note: str = if has_conflict {
-        GLOBAL_LEGEND
+        global_legend()
     } else if has_marks {
-        GLOBAL_MARK_LEGEND
+        global_mark_legend()
     } else {
         ""
     }
@@ -499,7 +489,7 @@ pub fn format_enable(
         let enabled_now: bool = outcome.action == "enabled"
         let action: str = if enabled_now { "enabled" } else { "already enabled" }
         let mark: str = overlap_mark(outcome.enabled_globally, outcome.global_conflict)
-        if mark == "⚠" {
+        if mark == skill_manager.style.MARK_GLOBAL_CONFLICT {
             has_conflict = true
         }
         if !mark.is_empty() {
@@ -517,10 +507,10 @@ pub fn format_enable(
     if !outcomes.is_empty() {
         out.push(format_outcomes(outcomes, color))
         if has_conflict {
-            out.push(paint(GLOBAL_LEGEND, "2", color))
+            out.push(skill_manager.style.paint(global_legend(), skill_manager.style.STYLE_MUTED, color))
             out.push("\n")
         } else if has_mark {
-            out.push(paint(GLOBAL_MARK_LEGEND, "2", color))
+            out.push(skill_manager.style.paint(global_mark_legend(), skill_manager.style.STYLE_MUTED, color))
             out.push("\n")
         }
     }
@@ -575,7 +565,7 @@ pub fn format_board(
     }
     for outcome in res.enabled {
         let mark: str = overlap_mark(outcome.enabled_globally, outcome.global_conflict)
-        if mark == "⚠" {
+        if mark == skill_manager.style.MARK_GLOBAL_CONFLICT {
             has_conflict = true
         }
         if !mark.is_empty() {
@@ -596,10 +586,10 @@ pub fn format_board(
     if !outcomes.is_empty() {
         out.push(format_outcomes(outcomes, color))
         if has_conflict {
-            out.push(paint(GLOBAL_LEGEND, "2", color))
+            out.push(skill_manager.style.paint(global_legend(), skill_manager.style.STYLE_MUTED, color))
             out.push("\n")
         } else if has_mark {
-            out.push(paint(GLOBAL_MARK_LEGEND, "2", color))
+            out.push(skill_manager.style.paint(global_mark_legend(), skill_manager.style.STYLE_MUTED, color))
             out.push("\n")
         }
     }
@@ -744,7 +734,7 @@ pub fn format_source_list(
         row.push(plain_cell(head))
         let status: str = if source.cached { "cached" } else { "missing" }
         row.push(styled_cell(status, source_status_code(status)))
-        row.push(styled_cell(source.url, "2"))
+        row.push(styled_cell(source.url, skill_manager.style.STYLE_MUTED))
         rows.push(row)
     }
     let columns: Vec<str> = ["repo", "HEAD", "status", "url"]
@@ -841,8 +831,8 @@ pub fn format_available_skills(
 }
 
 pub fn format_error(message: str, color: bool) -> str {
-    let out: str = paint("✗  ", "31", color)
-    out.push(paint("Error:", "31", color))
+    let out: str = skill_manager.style.paint("${skill_manager.style.SYM_ERR}  ", skill_manager.style.STYLE_DANGER, color)
+    out.push(skill_manager.style.paint("Error:", skill_manager.style.STYLE_DANGER, color))
     out.push(" ")
     out.push(message)
     out.push("\n")
@@ -850,7 +840,7 @@ pub fn format_error(message: str, color: bool) -> str {
 }
 
 pub fn format_warning(message: str, color: bool) -> str {
-    let out: str = paint("Warning:", "33", color)
+    let out: str = skill_manager.style.paint("Warning:", skill_manager.style.STYLE_WARNING, color)
     out.push(" ")
     out.push(message)
     out.push("\n")
@@ -925,13 +915,13 @@ pub fn Progress.begin(mut p: Progress, labels: Vec<str>, actions: Vec<str>) {
     p.label_width = 0u64
     p.action_width = 0u64
     for label in labels {
-        let w: u64 = cell_width(label)
+        let w: u64 = skill_manager.style.display_width(label)
         if w > p.label_width {
             p.label_width = w
         }
     }
     for action in actions {
-        let w: u64 = cell_width(action)
+        let w: u64 = skill_manager.style.display_width(action)
         if w > p.action_width {
             p.action_width = w
         }
@@ -952,15 +942,18 @@ pub fn Progress.start(mut p: Progress, text: str) needs { std.sys.Stdio } {
         body.push("] ")
     }
     body.push(text)
-    let seq: str = "\r\u{1b}[2K"
-    seq.push(paint(body, "36", p.color))
+    let seq: str = "\r"
+    seq.push(skill_manager.style.ESC_CLEAR_LINE)
+    seq.push(skill_manager.style.paint(body, skill_manager.style.STYLE_ACCENT, p.color))
     write_stderr(seq)
     p.live_active = true
 }
 
 pub fn Progress.done(mut p: Progress) needs { std.sys.Stdio } {
     if p.live_active {
-        write_stderr("\r\u{1b}[2K")
+        let seq: str = "\r"
+        seq.push(skill_manager.style.ESC_CLEAR_LINE)
+        write_stderr(seq)
         p.live_active = false
     }
 }

@@ -28,13 +28,12 @@ description: 仓库机械守卫检查项、Git Hooks 与 Agent 前置拦截规�
 | `no-fixed-sleep` | 拦截 `.agents/skills/` 脚本与配方中的固定 `sleep` | 同行标注 `# sleep-ok: <reason>` |
 | `no-compat-markers` | 拦截新增 `TODO`、`FIXME`、`HACK` 与旧 Python 工具链引用：`pyproject.toml`、`uv run`、`pytest`、`e2e-happy-path`、`skill-manager-e2e-fixture` | `AGENTS.md`、`REVIEW.md`、本文件与 `scripts/repo-lint.py` 自身 |
 | `secret-and-unicode` | 拦截 `.env` / 私钥文件与零宽、双向 Unicode 控制符 | 无 |
-
-后续规则：`no-hardcoded-ansi` 将在 PR 2 激活，扫描 `src/` 下非 `src/style.blood`、非 `*_tests.blood` 的 Blood 源码，禁止裸写 `\u{1b}[` 或硬编码 ANSI 色码。
+| `no-hardcoded-ansi` | 扫描非 `src/style.blood`、非 `*_tests.blood` 的 Blood 源码，禁止裸写 `\u{1b}[`、真实 ESC 或 `paint` 硬编码 SGR 色码 | `src/style.blood` 与 `*_tests.blood` |
 
 ## .githooks/pre-commit 与 just setup-hooks
 
 - `just setup-hooks` 执行 `git config core.hooksPath .githooks`。
-- `.githooks/pre-commit` 只运行秒级检查：先执行 `python3 scripts/repo-lint.py --staged`；暂存包含 `src/*.blood` 时再执行 `blood check --all-errors`。
+- `.githooks/pre-commit` 只运行秒级检查：先执行 `python3 scripts/repo-lint.py --staged`；暂存包含 `src/*.blood` 时再执行 `blood check --all-errors`；暂存涉及 `src/` 或 `.ael/` 时执行 `ael check --strict`。
 - 禁止用 `--no-verify` 或 `-n` 绕过钩子；完整校验由 `just check` 与 CI 兜底。
 
 ## scripts/agent-guard.py

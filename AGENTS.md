@@ -17,9 +17,9 @@
 
 ## 工程红线
 
-- Core ↔ Surface 分层以 `.ael/system.k` 为准，`ael check --strict --depth` 是架构门禁。
+- Core ↔ Surface 分层以 `.ael/system.k` 为准，`ael check --strict` 是架构门禁。
 - 禁止半成品、`TODO` 标记与冗余兼容层；行为变化完整落地到实现、测试、文档与验证配方。
-- 修 Bug 的 PR 标题必须以 `fix:` 或 `fix(<scope>):` 开头；允许在 PR 正文写 `Prove: N/A: <原因>`。
+- 修 Bug 的 PR 标题必须以 `fix:` 或 `fix(<scope>):` 开头（`.github/workflows/prove.yml` 仅识别该前缀）；证伪由 `just prove-fix [base]` 判定，仅在证伪不适用时于 PR 正文写 `Prove: N/A: <原因>` 并附真实用户表面复现证据。
 - 单个 PR 聚焦单一变更，不混入无关重构。
 - 验证证据必须附「命令 + 退出码 + 关键输出 + commit SHA」，使用真实用户表面，禁止 mock 与仅凭推理。
 
