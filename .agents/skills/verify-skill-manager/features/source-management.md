@@ -10,7 +10,7 @@
 - `source-available-filter` 默认跳过点目录和 `metadata.internal: true` 技能，`--all` 放宽发现。
 - `source-update-upstream` 从上游拉取新提交，更新 `config.json` HEAD 并将新技能目录加入稀疏切片。
 - `source-remove` 删除缓存与全局配置记录，在仍被声明引用时输出告警。
-- `source-github-live` 在 `--mode github` 下通过真实 HTTPS 匿名克隆 `CNife/skill-manager-e2e-fixture`。
+- `source-github-live` 在 `--mode github` 下通过真实 HTTPS 匿名克隆 `CNife/skill-manager`，并核验稀疏工作树包含 `.agents/skills/verify-skill-manager/SKILL.md` 且排除 `src/`。
 
 ## How to get to it (user POV)
 
@@ -34,11 +34,12 @@ Preconditions:
 - **核验 `source list` 的 TOON 与 Human 双轨输出。** 运行 `"$H" cli --evidence source-management/source-list-toon.json -- source list`，退出码 `0`，TOON 含 `summary: "2 sources (2 cached, 0 not cached)"`、表头 `sources[2]{repo,commit,cached}:` 以及行 `acme/alpha,<40 位 commit>,true` 与 `acme/root-only,<40 位 commit>,true`（默认输出不含 `url`）。再运行 `"$H" cli --evidence source-management/source-list-url.json -- source list --fields repo,url`，表头为 `sources[2]{repo,url}:` 且含行 `acme/alpha,"https://github.com/acme/alpha.git"`。最后运行 `"$H" tty-run --evidence source-management/source-list-tty.txt -- source list`，退出码 `0`，输出含 `registered sources` 标题、`repo`/`HEAD`/`status`/`url` 表头、8 位 `HEAD` 与两行 `cached` 状态。
 - **推送上游新提交并更新源。** 运行 `"$H" push-upstream acme/alpha audit --description "Audit dependencies"` 获取新提交哈希，再运行 `"$H" cli --evidence source-management/update-alpha.json -- source update acme/alpha`。退出码 `0`，TOON 含 `summary: 1 source (updated 1)`、表头 `updates[1]{repo,commit,action,old_commit}:` 与行 `acme/alpha,<新 40 位 commit>,updated,<旧 40 位 commit>`，新 `commit` 与 `push-upstream` 返回的哈希一致。随后运行 `"$H" cli --evidence source-management/available-after-update.json -- source available-skills acme/alpha` 确认出现行 `audit,acme/alpha,skills/audit`，运行 `"$H" inspect --evidence source-management/after-update-state.json` 核对 `global_config.sources["acme/alpha"].commit` 等于 `cached_repos["acme/alpha"].head` 且 `worktree_files` 新增 `skills/audit/SKILL.md`（仍不含 `docs/notes.txt`），再运行 `"$H" tty-run --evidence source-management/update-alpha-noop-tty.txt -- source update acme/alpha` 核验 Human 轨流式结果行含 `✓  acme/alpha  up-to-date`。
 - **移除未引用与仍被引用的源并验证清理与告警。** 运行 `"$H" cli --evidence source-management/remove-root.json -- source remove acme/root-only`。退出码 `0`，TOON 含 `action: removed`、`repo: acme/root-only`、`summary: removed acme/root-only`，且无 `referenced_scopes`。运行 `"$H" inspect --evidence source-management/after-remove-state.json`，`global_config.sources` 与 `cached_repos` 均不再包含 `acme/root-only`。再运行 `"$H" cli -- enable acme/alpha read` 与 `"$H" tty-run --evidence source-management/remove-alpha-referenced-tty.txt -- source remove acme/alpha`，退出码 `0`，输出同时包含 `Warning: source 'acme/alpha' is still referenced by project declarations` 与 `✓  acme/alpha  removed`；运行 `"$H" inspect --evidence source-management/after-remove-alpha-state.json` 确认 `acme/alpha` 缓存与注册记录已删而项目声明仍保留 `read`。
-- **真实 GitHub 远端路径（需外网，单独实例）。** 设新 `VERIFY_SM_RUN_ID="live-$(date +%s)"`，运行 `"$H" init --mode github --no-sync`、`"$H" doctor`、`"$H" cli --evidence source-management/github-add.json -- source add CNife/skill-manager-e2e-fixture` 与 `"$H" inspect --evidence source-management/github-state.json`。退出码 `0`，TOON 含 `action: added` 与 `repo: CNife/skill-manager-e2e-fixture`；`inspect` 中 `cached_repos["CNife/skill-manager-e2e-fixture"].has_git` 为 `true` 且 `worktree_files` 含 `SKILL.md`；结束后对该实例执行 `"$H" cleanup`。
+- **真实 GitHub 远端路径（需外网，单独实例）。** 导出新 `VERIFY_SM_RUN_ID="live-$(date +%s)"` 并重设 `SANDBOX="/tmp/skill-manager-verify-$VERIFY_SM_RUN_ID"`，运行 `"$H" init --mode github --no-sync`、`"$H" doctor`、`"$H" cli --evidence source-management/github-add.json -- source add CNife/skill-manager` 与 `"$H" inspect --evidence source-management/github-state.json`。退出码 `0`，TOON 含 `action: added` 与 `repo: CNife/skill-manager`；`inspect` 中 `cached_repos["CNife/skill-manager"].has_git` 为 `true`，`worktree_files` 含 `.agents/skills/verify-skill-manager/SKILL.md` 且不含 `src/` 下文件；结束后对该实例执行 `"$H" cleanup`。
 
 ## Gotchas
 
 - `offline` 模式的 `acme/*` 通过沙箱 `$HOME/.gitconfig` 的 `insteadOf` 指向本地 `file://` bare 仓库，跳过 DNS/TLS 与 GitHub HTTPS 协商；只跑完 offline 路径不能把 `source-github-live` 标为已验证。
+- `source-github-live` 依赖外网访问 GitHub；`--mode github` 实例不可使用 `push-upstream` 或 `reset --reseed`，验证结束后必须执行 `"$H" cleanup`。
 - 稀疏切片在磁盘上故意保留 `.hidden/secret` 与 `skills/internal-tool`（物化集合不做隐藏/内部过滤），过滤只发生在 `available-skills` 与 `enable` 的扫描层。
 - `source list` 的 TOON 默认字段为 `repo,commit,cached`，不含 `url`；`url` 值因含 `:` 在 TOON 中带双引号，可通过 `--fields repo,url` 或 `--fields repo,commit,url` 显式选择。
 - 若使用 `push-upstream` 修改了本地上游仓库，下一条依赖初始 commit 的验证前必须运行 `"$H" reset --reseed`。

@@ -9,6 +9,7 @@
 - `sync-preserve-external` 遇到指向其他目标的外部符号链接或本地实体目录时跳过覆写（TOON 行 `action` 为 `skipped`），不破坏用户文件。
 - `sync-upstream-pull` 上游推送新提交后，`sync` 拉取更新并推进 `config.json` 中记录的 HEAD。
 - `list-dual-track` `list` 在非 TTY 输出带 `summary` 与表头的 TOON，在 TTY 输出带 `Sources`/`Skills` 圆角表格的 Human 输出并遵循 `NO_COLOR`。
+- `sync-github-live` 在 `--mode github` 下对 `CNife/skill-manager` 自身（`path: ".agents/skills/verify-skill-manager"`）执行真实 HTTPS 克隆与同步，并断言链接目标、`SKILL.md`、`config.json` HEAD、稀疏工作树与非 TTY TOON 输出。
 
 ## How to get to it (user POV)
 
@@ -30,6 +31,13 @@ Preconditions:
 - **验证上游更新拉取。** 运行 `"$H" push-upstream acme/alpha audit --description "Audit dependencies"` 推送新提交，再运行 `"$H" cli --evidence sync-and-links/sync-pull.json -- sync`。退出码 `0`，TOON 含 `summary: "2 sources (updated 1, up_to_date 1); 4 links (exists 2, skipped 2)"`、表头 `sources[2]{repo,commit,action,old_commit}:` 与行 `acme/alpha,<新 40 位 commit>,updated,<旧 40 位 commit>`（`acme/beta` 行末为 `null`）。
 - **第二视角核验文件系统副作用。** 运行 `"$H" inspect --evidence sync-and-links/after-sync-state.json`。核对 `project_links`：`read` 与 `write` 符号链接解析指向缓存内对应技能目录且 `skill_md_first_line` 为 `"---"`；`shared` 仍指向 `"$SANDBOX/ext-skill"`；`review` 为非符号链接（`is_symlink: false`、`exists: true`）；`global_config.sources["acme/alpha"].commit` 等于 `cached_repos["acme/alpha"].head` 且 `worktree_files` 新增 `skills/audit/SKILL.md`。
 - **核验 list 双输出轨与 `NO_COLOR`。** 运行 `"$H" cli --evidence sync-and-links/list-toon.json -- list --fields name,link,repo,path,enabled_globally`，退出码 `0`，TOON 含 `summary: "4 skills (linked 2, broken 0, external 1, unlinked 1), 2 sources cached"`、表头 `skills[4]{name,link,repo,path,enabled_globally}:`，以及行 `read,linked,acme/alpha,skills/read,false`、`write,linked,acme/alpha,skills/write,false`、`shared,external,acme/alpha,skills/shared,false`、`review,unlinked,acme/beta,skills/review,false`。再运行 `"$H" tty-run --evidence sync-and-links/list-tty.txt -- list` 与 `"$H" tty-run --no-color --evidence sync-and-links/list-tty-nocolor.txt -- list`，两者退出码均为 `0` 且包含 `Sources` 与 `Skills` 两个圆角表格；核对证据文件头中前者 `has_ansi_color=True`、后者 `has_ansi_color=False`。
+- **真实 GitHub HTTPS 克隆与同步（需外网，单独实例）。** 导出新 `VERIFY_SM_RUN_ID="live-$(date +%s)"` 并重设 `SANDBOX="/tmp/skill-manager-verify-$VERIFY_SM_RUN_ID"`，运行 `"$H" init --mode github --no-sync` 与 `"$H" doctor`（要求 `"ok": true`）。向 `"$SANDBOX/project/.skill-manager.json"` 写入 `{"skills":[{"name":"verify-skill-manager","repo":"CNife/skill-manager","path":".agents/skills/verify-skill-manager"}]}`，运行 `"$H" cli --evidence sync-and-links/sync-github-live.json -- sync`（退出码 `0`）与 `"$H" inspect --evidence sync-and-links/sync-github-live-state.json`。逐项断言：
+  1. 符号链接 `"$SANDBOX/project/.agents/skills/verify-skill-manager"` 解析目标等于缓存技能目录 `"$SANDBOX/cache/skill-manager/repos/CNife/skill-manager/.agents/skills/verify-skill-manager"`；
+  2. 经符号链接读取 `SKILL.md` 首行为 `---`；
+  3. `config.json` 中 `sources["CNife/skill-manager"].commit` 等于缓存 `HEAD`（`inspect` 的 `cached_repos["CNife/skill-manager"].head`）；
+  4. 缓存 `.git` 存在且稀疏工作树包含 `.agents/skills/verify-skill-manager/SKILL.md`，不包含任何 `src/` 下文件；
+  5. `sync` 证据 `stdout` 为非 TTY TOON，包含 `scope: project`、`summary:`、表头 `sources[1]{repo,commit,action}:`（含 `CNife/skill-manager` 与 `cloned`）以及表头 `links[1]{name,action,target}:`（含 `verify-skill-manager` 与 `created`）。
+  结束后对该实例执行 `"$H" cleanup`。
 
 ## Gotchas
 
@@ -39,3 +47,4 @@ Preconditions:
 - `NO_COLOR` 仅去掉颜色转义序列，保留表格边框与列对齐；`tty-run` 正文剥离 ANSI 便于阅读，通过证据头 `has_ansi_color=True|False` 区分彩色与无色输出。
 - `list` 的 TOON 默认字段为 `name,link,repo,path`；断言 `enabled_globally` 或 `global_conflict` 时必须通过 `--fields` 显式请求。
 - 本配方会通过 `push-upstream` 推进本地上游提交，复跑或切到其他功能前须执行 `"$H" reset --reseed`。
+- `sync-github-live` 依赖外网访问 GitHub；`--mode github` 实例不可使用 `push-upstream` 或 `reset --reseed`，验证结束后必须执行 `"$H" cleanup`。
