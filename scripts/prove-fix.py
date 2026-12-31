@@ -10,8 +10,8 @@ import tempfile
 from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[1]
-PROVE_NA_RE = re.compile(r"Prove:\s*N/A:\s*(\S.*)")
-ASSERT_FAILURE_RE = re.compile(r"assert failed|fail cases=|failed=[1-9]\d*")
+PROVE_NA_RE = re.compile(r"Prove:[ \t]*N/A:[ \t]*(\S[^\r\n]*)")
+ASSERT_FAILURE_RE = re.compile(r"assert(?:ion)? failed")
 SUMMARY_KEYS = ("listed", "picked", "executed", "passed", "failed", "skipped", "refused")
 
 
@@ -61,23 +61,48 @@ def read_body(path: str | None, inline: str | None) -> str:
 
 
 def copy_workspace(root: Path, dest: Path) -> None:
-    for name in ("src", "package.blood", "package.lock", ".blood"):
-        source = root / name
-        if not source.exists():
+    source = root / ".blood"
+    if not source.exists():
+        return
+    copied = subprocess.run(
+        ["cp", "-a", "--reflink=auto", str(source), str(dest / ".")],
+        capture_output=True,
+        text=True,
+    )
+    if copied.returncode == 0:
+        return
+    subprocess.run(
+        ["cp", "-a", str(source), str(dest / ".")],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def materialize_head_sources(root: Path, workdir: Path) -> None:
+    raw = git_output(
+        root,
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "HEAD",
+        "--",
+        "src",
+        "package.blood",
+        "package.lock",
+    )
+    for path in raw.splitlines():
+        if not path:
             continue
-        copied = subprocess.run(
-            ["cp", "-a", "--reflink=auto", str(source), str(dest / ".")],
+        result = subprocess.run(
+            ["git", "-C", str(root), "show", f"HEAD:{path}"],
             capture_output=True,
-            text=True,
         )
-        if copied.returncode == 0:
-            continue
-        subprocess.run(
-            ["cp", "-a", str(source), str(dest / ".")],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+        if result.returncode != 0:
+            raise SystemExit(f"git show HEAD:{path} failed")
+        target = workdir / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(result.stdout)
 
 
 def run_blood_test(workdir: Path, test_files: list[str]) -> tuple[int, str]:
@@ -147,7 +172,7 @@ def main() -> int:
     body = read_body(args.body_file, args.body)
     na_match = PROVE_NA_RE.search(body)
     if na_match:
-        print(f"result: prove-na")
+        print("result: prove-na")
         print(f"reason: {na_match.group(1).strip()}")
         return 0
 
@@ -159,6 +184,7 @@ def main() -> int:
     workdir = Path(tempfile.mkdtemp(prefix="prove-fix-"))
     try:
         copy_workspace(root, workdir)
+        materialize_head_sources(root, workdir)
 
         head_code, head_output = run_blood_test(workdir, test_files)
         print_summary("step1-head", summarize(head_output))
@@ -176,7 +202,7 @@ def main() -> int:
             return 1
         if not ASSERT_FAILURE_RE.search(reverted_output):
             print("result: cannot-be-proven")
-            print("reason: 还原源码后仅观察到编译/加载错误，未出现真实测试断言失败")
+            print("reason: 还原源码后未出现真实测试断言失败（编译/加载错误或非断言运行时失败）")
             print(reverted_output.rstrip())
             return 1
         print("result: proven")
