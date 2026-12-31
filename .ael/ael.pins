@@ -3,7 +3,7 @@
     "constraint.offline-deterministic-tests": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/README.md": {
-          "content_hash": "b441908403bafb27a3a5fa83ebbb641b4b6b4f8b682060ce308367c683420aab"
+          "content_hash": "9640eab98992e0702f4e7d897a7113335ae46b0a731e5b14a55a03200033eaaf"
         },
         "src/sources_tests.blood": {
           "content_hash": "8637d3afc35278c512ba951cd10d7910d60d98b656ae0dc7032e3166e186fdc0"
@@ -23,7 +23,7 @@
     "invariant.sync-never-overwrites-external-entries": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/sync-and-links.md": {
-          "content_hash": "27e64d596948a13510bbe5478720228eac3ad74eca202d9c09f021457c22d451"
+          "content_hash": "412eacc63f9a9821ebfe40a66d7d9f0361a12404ec3a9002eb21391bfae67e7e"
         },
         "src/links_tests.blood": {
           "content_hash": "2c6113a708c106eeabbe824cc75fd83271545fcdf8b9aa41dc665973076cca60"

@@ -89,11 +89,11 @@ priv fn doctor_fixture() -> skill_manager.results.DoctorResult {
 }
 
 test "cell width handles ascii cjk combining and emoji" {
-    assert cell_width("") == 0u64
-    assert cell_width("abc") == 3u64
-    assert cell_width("研究") == 4u64
-    assert cell_width("e\u{301}") == 1u64
-    assert cell_width("😀") == 2u64
+    assert skill_manager.style.display_width("") == 0u64
+    assert skill_manager.style.display_width("abc") == 3u64
+    assert skill_manager.style.display_width("研究") == 4u64
+    assert skill_manager.style.display_width("e\u{301}") == 1u64
+    assert skill_manager.style.display_width("😀") == 2u64
 }
 
 test "list encodes sections columns marks and legends" {

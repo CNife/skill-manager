@@ -48,6 +48,9 @@ TOOLCHAIN_RES = [
     re.compile(r"e2e-happy-path"),
     re.compile(r"skill-manager-e2e-fixture"),
 ]
+HARDCODED_ANSI_RE = re.compile(
+    r"\\u\{1[bB]\}|\\x1[bB]|\\033|\\e\[|\x1b|paint\s*\([^)]*,\s*\"[0-9]+(?:;[0-9]+)*\""
+)
 NO_COMPAT_EXEMPT = {
     "AGENTS.md",
     "REVIEW.md",
@@ -462,6 +465,29 @@ def check_no_compat_markers(
             )
 
 
+def check_no_hardcoded_ansi(
+    paths: list[str], staged: bool, violations: list[tuple[str, int, str, str, str]]
+) -> None:
+    scoped = [
+        path
+        for path in paths
+        if path.endswith(".blood")
+        and path != "src/style.blood"
+        and not path.endswith("_tests.blood")
+    ]
+    for path, lineno, line in iter_lines(scoped, staged):
+        if not HARDCODED_ANSI_RE.search(line):
+            continue
+        add_violation(
+            violations,
+            path,
+            lineno,
+            "no-hardcoded-ansi",
+            "Blood 源码禁止裸写 ANSI 转义或硬编码 SGR 色码",
+            "改用 `skill_manager.style` 的 `paint`、`display_width` 与 `STYLE_*`/符号常量（唯一真源为 src/style.blood）",
+        )
+
+
 def is_secret_name(path: str) -> bool:
     name = Path(path).name
     if name == ".env" or name.startswith(".env."):
@@ -526,6 +552,7 @@ def main() -> int:
         check_generated_version(violations)
     check_no_fixed_sleep(line_scope, args.staged, violations)
     check_no_compat_markers(line_scope, args.staged, violations)
+    check_no_hardcoded_ansi(line_scope, args.staged, violations)
     check_secret_and_unicode(files, line_scope, args.staged, violations)
 
     if violations:
