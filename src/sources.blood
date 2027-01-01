@@ -4,6 +4,11 @@ pub struct SourceError {
     pub message: str
 }
 
+pub struct DirtyEntry {
+    pub status: str
+    pub path: str
+}
+
 pub fn repo_url(repo: str) -> str {
     "https://github.com/${repo}.git"
 }
@@ -193,6 +198,82 @@ pub fn pull_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig,
     let new_raw = run_git(["rev-parse", "HEAD"], dest)?
     let new: str = new_raw.trim().clone()
     apply_materialization(dest)?
+    let url: str = if global_cfg.sources.get_view(repo) is .Some(src) {
+        src.url.clone()
+    } else {
+        repo_url(repo)
+    }
+    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: new.clone(), url })
+    (old, new)
+}
+
+pub fn dirty_entries(cache_root: str, repo: str) -> Vec<DirtyEntry> needs { std.sys.Process, std.sys.Fs } {
+    let dest = std.path.join(cache_root, repo)
+    if !path_is_dir(dest) {
+        return []
+    }
+    let out_opt: Option<str> = try {
+        .Some(run_git(["status", "--porcelain", "--untracked-files=all"], dest.clone())?)
+    } catch {
+        SourceError { .. } => .None
+    }
+    let .Some(raw) = out_opt else {
+        return []
+    }
+    let entries: Vec<DirtyEntry> = []
+    for line in raw.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let status: str = if line.len() >= 2 {
+            line[0..2].trim().clone()
+        } else {
+            line.clone()
+        }
+        let path: str = if line.len() > 3 {
+            line[3..line.len()].clone()
+        } else {
+            ""
+        }
+        entries.push(DirtyEntry { status: status, path: path })
+    }
+    entries
+}
+
+pub fn reset_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+    let dest = std.path.join(cache_root, repo)
+    if !path_is_dir(dest) {
+        fail SourceError { message: "source repo '$repo' is not cached" }
+    }
+    let old_raw = run_git(["rev-parse", "HEAD"], dest.clone())?
+    let old: str = old_raw.trim().clone()
+    let current_ref_raw = run_git(["rev-parse", "--abbrev-ref", "HEAD"], dest.clone())?
+    let was_detached: bool = current_ref_raw.trim() == "HEAD"
+    let _ = run_git(["fetch", "--quiet"], dest.clone())?
+    let _ = run_git(["reset", "--hard", "--quiet", "FETCH_HEAD"], dest.clone())?
+    let _ = run_git(["clean", "-fd", "--quiet"], dest.clone())?
+    if was_detached {
+        let branch_raw: str = try {
+            run_git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], dest.clone())?
+        } catch {
+            SourceError { .. } => "origin/main"
+        }
+        let trimmed: str = branch_raw.trim().clone()
+        let branch: str = if trimmed.starts_with("origin/") {
+            trimmed[7..trimmed.len()].clone()
+        } else {
+            trimmed.clone()
+        }
+        let target_branch: str = if branch.is_empty() || branch == "HEAD" {
+            "main"
+        } else {
+            branch.clone()
+        }
+        let _ = run_git(["checkout", "--quiet", "-B", target_branch, "FETCH_HEAD"], dest.clone())?
+    }
+    apply_materialization(dest.clone())?
+    let new_raw = run_git(["rev-parse", "HEAD"], dest)?
+    let new: str = new_raw.trim().clone()
     let url: str = if global_cfg.sources.get_view(repo) is .Some(src) {
         src.url.clone()
     } else {

@@ -99,15 +99,19 @@ Create `./.skill-manager.json` in your project:
 skill-manager                          # TTY: Skill Board; non-TTY: Home View
 skill-manager --global                 # the same, for the global scope
 skill-manager sync                     # clone/update sources, reconcile managed links
+skill-manager link                     # reconcile managed links offline (zero network)
 skill-manager list                     # show sources and skill status
 skill-manager list --fields name,link,repo,path,target,enabled_globally,global_conflict
 skill-manager list --filter tdd        # case-insensitive substring on name/repo/path
 skill-manager enable <repo> <name>...  # batch enable (path derived from cache)
 skill-manager enable --all <name>...   # include hidden/internal skills when resolving
+skill-manager enable --replace <repo> <name>  # swap a same-name declaration to another source/path
 skill-manager disable <name>...        # batch disable
+skill-manager disable --keep-link <name>      # remove declaration only, keep on-disk link/dir
 skill-manager doctor                   # read-only diagnostic report
 skill-manager doctor --strict          # exit 1 when any severity=error problem exists
 skill-manager source list              # registered sources and cache status
+skill-manager source update --reset <repo>    # discard dirty cache changes and reset to upstream
 skill-manager source available-skills --filter tdd
 ```
 
@@ -119,31 +123,46 @@ skill-manager source available-skills --filter tdd
 - **Non-TTY** (pipes, redirects, CI): prints the AXI Home View as TOON — `bin`, `description`, `scope`, `summary`, `skills`, optional `warnings`, and `help`. Supports `--fields` and `--full`; `--global` shows the global scope.
 - With no cached sources, the TTY board exits `1` with an error naming `source add` / `enable`; the non-TTY Home View still exits `0` with a zero state.
 
-### `sync [--global]`
+### `sync [--global] [--prune-all]`
 
 Ensures every Source referenced by the active scope's declaration is cloned or updated, records HEAD in the global config, creates or updates managed Links, and prunes undeclared managed Links. External symlinks and real directories or files are left untouched; `links` rows with `action: skipped` include a `reason` naming the existing entry or external symlink target and the next command to run. Idempotent.
+
+- **Partial failures**: a failing pull/clone records a source row with `action: failed`, `error`, and a `recovery` command, continues with the remaining sources, still reconciles links for successful sources, skips link pruning, prints the failure count with recovery commands, and exits `1`.
+- **Empty-declaration guard**: when the declaration list is empty and at least 5 stale managed links would be pruned, `sync` refuses with `prune_refused` (exit `1`) and tells you to pass `--prune-all` to confirm.
+
+### `link [--global] [--prune-all]`
+
+Pure-offline link reconciliation for the active scope. It shares the same `reconcile_links` core as `sync` (`sync = update declared sources + link`), but never runs `git clone`, `git fetch`, `git pull`, or any network subprocess.
+
+- Missing declaration file is the zero state: `summary: nothing to link`, exit `0`.
+- Missing cached sources are reported per repo in `warnings` (`source_not_cached`, per-repo `source add` / scope-aware `sync` hint), cached skills are still linked, link pruning is skipped to avoid deleting links of missing sources, and the command exits `1`.
+- Output is the `links` track shared with `sync` (no `sources` block): TOON has `scope`, `summary`, `links`, optional `warnings`, and `help`; TTY streams the same link outcome rows and prints `Nothing to link.` for the zero state.
+- The same empty-declaration guard applies; pass `--prune-all` to prune 5 or more managed links with zero declarations.
 
 ### `list [--global] [--fields a,b] [--full] [--filter <substr>]`
 
 Lists declared skills with link status (`linked`, `broken`, `external`, `unlinked`) and cached source status, plus a `summary` and cross-scope marks (`⊕` benign overlap, `⚠` conflict). Default fields: `name,link,repo,path`; extra fields: `target,enabled_globally,global_conflict`. `--filter <substr>` keeps rows whose `name`, `repo`, or `path` contains the substring (case-insensitive); a zero-match filter reports `0 skills match filter '<substr>'` instead of an empty declaration state. `--full` disables truncation of warnings; truncated warnings suggest `skill-manager [--global] list --full`.
 
-### `enable [--global] [--all] <owner/repo> <name>...` / `enable [--global] [--all] <name>...`
+### `enable [--global] [--all] [--replace] <owner/repo> <name>...` / `enable [--global] [--all] [--replace] <name>...`
 
 Non-interactive batch enable; there is no interactive prompt.
 
 - With `<owner/repo>`, resolves each name in that source, clones a missing source into the cache (registering it in global config) but never pulls an existing cached source.
 - Without a repo, resolves names across cached sources only; ambiguous names fail the batch.
 - Atomic: every name is validated first; any missing, ambiguous, or cross-scope conflicting name rejects the whole batch with exit `1`. Already-enabled names are idempotent no-ops. The batch syncs once.
+- `--replace` accepts a same-name skill already enabled in the same scope from another source or path, atomically rewrites that declaration, and retargets its managed link (`links` outcome `updated`). Cross-scope name conflicts still reject the batch; `--replace` never pulls an already-cached source.
 - The `--all` hint appears only when a scan with hidden/internal skills enabled actually finds a matching hidden or internal skill.
 - No arguments is a usage error (exit `2`) with a migration hint to batch syntax or the TTY board.
 
-### `disable [--global] <name>...`
+### `disable [--global] [--keep-link] <name>...`
 
-Non-interactive batch disable; there is no interactive prompt. Removes declarations and managed Links. Lenient: names that are not enabled are idempotent no-ops. No arguments is a usage error (exit `2`).
+Non-interactive batch disable; there is no interactive prompt. Removes declarations and managed Links. Lenient: names that are not enabled are idempotent no-ops. No arguments is a usage error (exit `2`). `--keep-link` removes only the declaration and leaves every on-disk link or directory untouched (reported as `link_removed: false` with a `kept ... (--keep-link)` note), covering external links that should leave the declaration without touching disk.
 
 ### `doctor [--global] [--full] [--strict]`
 
 Read-only diagnostic report over project and global declarations, global config, cache, links, and cross-scope conflicts. Every problem carries a `severity`: `error` or `info`. Undeclared symlinks pointing outside the source cache are `unmanaged_link` (`info`, no action suggested) while undeclared residue links pointing into the cache remain `orphan_link` (`error`, fixed by `skill-manager [--global] sync`); `orphan_source_registered` is also `info` because other projects may still reference the source. The report exits `0` by default; `--strict` exits `1` when any `error`-severity problem is present. `--global` checks only the global declaration, config, and cache — it never reads `./.skill-manager.json` or `./.agents/skills/`. `--full` disables 500-character truncation on problem messages and is suggested by a `help` entry when truncated.
+
+`cache_dirty` suggests `skill-manager source update --reset <repo>` (alongside the cache path to inspect), and `cache_detached_head` suggests the same reset command or a re-clone.
 
 ### `source`
 
@@ -151,7 +170,7 @@ Read-only diagnostic report over project and global declarations, global config,
 skill-manager source list [--fields repo,commit,url,cached]
 skill-manager source add <owner/repo>
 skill-manager source remove <owner/repo>
-skill-manager source update [owner/repo]
+skill-manager source update [--reset] [owner/repo]
 skill-manager source available-skills [owner/repo] [--all] [--fields name,repo,path,description] [--full] [--filter <substr>]
 ```
 
@@ -160,7 +179,7 @@ skill-manager source available-skills [owner/repo] [--all] [--fields name,repo,p
 - `source list` is read-only: registered repos, recorded commits, cache status (`cached` / `missing`), and optional `url`. Default fields: `repo,commit,cached`.
 - `source add` clones and registers a source; adding an existing source is an idempotent no-op reporting `already_exists`. Its `--help` documents the `owner/repo` format, sparse cache layout, root `SKILL.md` (`path: .`) rule, and symlink semantics.
 - `source remove` deletes the cache and registration; it does not edit declarations, and warns when project or global declarations still reference the source.
-- `source update` updates one source or all registered sources and re-derives the sparse slice.
+- `source update [--reset] [owner/repo]` updates one source or all registered sources and re-derives the sparse slice. A failing pull/clone records `action: failed` with `error` and a `recovery` command, continues with the remaining sources, outputs the failure count with recovery commands, and exits `1`. `--reset` first lists the dirty modifications and untracked files to be discarded (`discarded` rows in TOON, streamed entries in TTY), then runs `git fetch && git reset --hard FETCH_HEAD && git clean -fd`, reattaches a detached HEAD to the remote default branch, and recomputes sparse materialization; `doctor` points `cache_dirty` and `cache_detached_head` fixes at `skill-manager source update --reset <repo>`.
 - `source available-skills` scans cached checkouts; default fields `name,repo,path`, optional `description`; `--all` includes hidden and internal skills; `--filter <substr>` matches `name`, `repo`, or `path` case-insensitively. Truncated-description and `--all` help suggestions preserve the original `--all` / `--filter` invocation.
 
 ### Version
@@ -329,7 +348,7 @@ skill-manager 0.13.1
 
 ## Global skills
 
-Add `--global` to a bare `skill-manager` or to `sync` / `list` / `enable` / `disable` / `doctor` to target user-global skills instead of the project. The user's home is treated as a project: declarations live in `~/.skill-manager.json` and links land in `~/.agents/skills/`. Sources and the cache are shared across scopes; `source` subcommands accept `--global` as a no-op (with a warning) because sources are always shared.
+Add `--global` to a bare `skill-manager` or to `sync` / `link` / `list` / `enable` / `disable` / `doctor` to target user-global skills instead of the project. The user's home is treated as a project: declarations live in `~/.skill-manager.json` and links land in `~/.agents/skills/`. Sources and the cache are shared across scopes; `source` subcommands accept `--global` as a no-op (with a warning) because sources are always shared.
 
 ```bash
 skill-manager --global sync                  # link globally-declared skills into ~/.agents/skills/
@@ -358,7 +377,7 @@ globally for yourself. `list` and the Skill Board mark such benign overlap with
 error with a resolution hint. The source cache is shared: a source is cloned
 once and both scopes link against it.
 
-Only `sync` and `source update` ever update already-cached sources. `enable`
+Only `sync` and `source update` ever update already-cached sources; `link` is pure offline and never runs git or network commands. `enable`
 and `source add` may clone a missing source (registering it in the global
 config) but never pull — a cached clone is used as-is, however stale.
 
@@ -375,6 +394,8 @@ skill-manager source available-skills --filter tdd  # case-insensitive name/repo
 ```
 
 `sync` is idempotent: it creates, updates, and prunes symlinks pointing inside the source cache to match declarations, while leaving external symlinks and non-symlink entries untouched (skipping collisions with a `reason` naming the existing entry or external target). Sources are derived from the declared skills' `repo` fields.
+
+`link` runs the same reconcile step without network access: use `skill-manager source update && skill-manager --global link` to refresh shared sources once and then relink offline (no duplicated pull).
 
 **Cache shape.** A Source cache is a *sparse slice*, not a full mirror: it is cloned with `git clone --filter=blob:none --sparse` (history kept in full) and its working tree materializes only the directories that contain a `SKILL.md` — plus root-level files. The set is unfiltered, so hidden and noise directories (`node_modules/…`, `.archive/…`) land too; anything `--all` can discover is therefore on disk. A repo whose *root* holds `SKILL.md` is materialized whole, since such a skill's assets may live anywhere.
 

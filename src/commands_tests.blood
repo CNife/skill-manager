@@ -262,6 +262,15 @@ priv fn commands_test_find_problem(items: Vec<skill_manager.results.DoctorProble
     .None
 }
 
+priv fn commands_test_find_source(items: Vec<skill_manager.results.SourceEnsured>, repo: str) -> Option<skill_manager.results.SourceEnsured> {
+    for item in items {
+        if item.repo == repo {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
 priv fn commands_test_find_row(board: skill_manager.board.Board, key: str) -> Option<skill_manager.board.BoardRow> {
     for group in board.groups {
         for row in group.rows {
@@ -373,7 +382,7 @@ test "source lifecycle works offline" {
         let head2 = commands_test_head(work.clone())?
         assert head2 != head1
 
-        let updated = run_source_update(.None, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let updated = run_source_update(.None, false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
         assert updated.updates.len() == 1
         assert updated.updates[0].repo == "acme/alpha"
         assert updated.updates[0].action == "updated"
@@ -389,7 +398,7 @@ test "source lifecycle works offline" {
         let after_update = run_source_list(h.global_cfg_path.clone(), h.cache_root.clone())?
         assert after_update.sources[0].commit == head2
 
-        let again = run_source_update(.Some("acme/alpha"), h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let again = run_source_update(.Some("acme/alpha"), false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
         assert again.updates.len() == 1
         assert again.updates[0].action == "up_to_date"
         assert again.updates[0].commit == head2
@@ -456,6 +465,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
             .Some("acme/alpha"),
             ["read"],
             false,
+            false,
             mut progress,
         )?
         assert first.scope == "project"
@@ -493,6 +503,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
             .None,
             ["only-beta"],
             false,
+            false,
             mut progress,
         )?
         assert by_name.outcomes.len() == 1
@@ -513,6 +524,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
                 h.project_decl.clone(),
                 .None,
                 ["shared"],
+                false,
                 false,
                 mut progress,
             )?
@@ -537,6 +549,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
                 .Some("acme/alpha"),
                 ["write", "bogus"],
                 false,
+                false,
                 mut progress,
             )?
             "unexpected"
@@ -560,6 +573,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
                 .Some("acme/alpha"),
                 ["secret"],
                 false,
+                false,
                 mut progress,
             )?
             "unexpected"
@@ -579,6 +593,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
                 h.project_decl.clone(),
                 .None,
                 ["secret"],
+                false,
                 false,
                 mut progress,
             )?
@@ -608,6 +623,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
                 .Some("acme/alpha"),
                 ["shared"],
                 false,
+                false,
                 mut progress,
             )?
             "unexpected"
@@ -632,6 +648,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
                 .Some("acme/alpha"),
                 ["write", "shared"],
                 false,
+                false,
                 mut progress,
             )?
             "unexpected"
@@ -652,6 +669,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
             h.project_decl.clone(),
             .Some("acme/alpha"),
             ["write"],
+            false,
             false,
             mut progress,
         )?
@@ -700,6 +718,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
             .Some("acme/alpha"),
             ["secret"],
             true,
+            false,
             mut progress,
         )?
         assert hidden_ok.outcomes.len() == 1
@@ -901,6 +920,7 @@ test "sync clones pulls links prunes and protects links" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
         assert sync1.scope == "project"
@@ -955,6 +975,7 @@ test "sync clones pulls links prunes and protects links" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
         assert sync2.sources.len() == 1
@@ -998,6 +1019,7 @@ test "sync clones pulls links prunes and protects links" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
         assert sync3.sources.len() == 1
@@ -1079,6 +1101,7 @@ test "disable removes managed links and keeps external ones" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
 
@@ -1090,6 +1113,7 @@ test "disable removes managed links and keeps external ones" {
             h.base.clone(),
             h.base.clone(),
             ["read", "not-enabled", "ext", "write"],
+            false,
             mut progress,
         )?
         assert disabled.scope == "project"
@@ -1159,6 +1183,35 @@ test "disable removes managed links and keeps external ones" {
         assert decls.skills.len() == 1
         assert decls.skills[0].name == "shared"
         assert decls.skills[0].repo == "acme/alpha"
+
+        let kept = run_disable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            ["shared"],
+            true,
+            mut progress,
+        )?
+        assert kept.outcomes.len() == 1
+        let shared_out = commands_test_find_disabled(kept.outcomes.clone(), "shared")
+        if shared_out is .Some(o) {
+            assert o.action == "disabled"
+            if o.link_removed is .Some(v) {
+                assert !v
+            } else {
+                assert false
+            }
+            assert o.link_note.contains("kept")
+            assert o.link_note.contains("--keep-link")
+        } else {
+            assert false
+        }
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "shared"))
+        let after_keep = skill_manager.config.load_skill_declarations(h.project_decl.clone(), "project config")?
+        assert after_keep.skills.is_empty()
     }
 }
 
@@ -1190,6 +1243,7 @@ test "doctor reports healthy state and each problem code" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
 
@@ -1405,6 +1459,7 @@ test "board builds and commits enable disable and source swap batches" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
 
@@ -1713,7 +1768,7 @@ test "invalid repo parameters are usage errors with exit code 2" {
         assert remove_err.message == "invalid repo 'bad': must be 'owner/repo' (source remove)"
 
         let update_err: skill_manager.results.AppError = try {
-            let _ = run_source_update(.Some("bad"), h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+            let _ = run_source_update(.Some("bad"), false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
             skill_manager.results.AppError { code: "unexpected", message: "unexpected", exit_code: 1 }
         } catch {
             err => err
@@ -1743,6 +1798,7 @@ test "invalid repo parameters are usage errors with exit code 2" {
                 h.project_decl.clone(),
                 .Some("bad"),
                 ["read"],
+                false,
                 false,
                 mut progress,
             )?
@@ -1779,6 +1835,7 @@ test "doctor cache problems report git diagnostics and require strict exit" {
             "project",
             h.base.clone(),
             h.base.clone(),
+            false,
             mut progress,
         )?
         let cache_repo = std.path.join(h.cache_root.clone(), "acme/alpha")
@@ -1798,16 +1855,546 @@ test "doctor cache problems report git diagnostics and require strict exit" {
         let dirty = commands_test_find_problem(res.problems.clone(), "cache_dirty")
         if dirty is .Some(p) {
             assert p.severity == "error"
-            assert p.fix.contains("git -C ${cache_repo} status")
-            assert p.fix.contains("git -C ${cache_repo} stash")
-            assert !p.fix.contains("--reset")
+            assert p.fix.contains("source update --reset acme/alpha")
+            assert p.fix.contains("Inspect local edits in ${cache_repo}")
         } else {
             assert false
         }
         let detached = commands_test_find_problem(res.problems.clone(), "cache_detached_head")
         if detached is .Some(p) {
             assert p.severity == "error"
-            assert p.fix == "Run 'git -C ${cache_repo} checkout -' or re-clone the source"
+            assert p.fix == "Run 'skill-manager source update --reset acme/alpha' or re-clone the source"
+        } else {
+            assert false
+        }
+    }
+}
+
+test "link reconciles offline reports missing cache and guards empty declarations" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-link-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work, _bare) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work.clone(), "skills/read", "read", "Read skill")?
+        commands_test_commit(work.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+
+        let zero = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert zero.links.is_empty()
+        assert zero.warnings.is_empty()
+        assert zero.missing_repos.is_empty()
+        assert !commands_test_is_dir(h.cache_root.clone())
+
+        let missing_decls: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "ghost", repo: "acme/ghost", path: "skills/ghost" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), missing_decls)?
+        let missing = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert missing.links.is_empty()
+        assert missing.missing_repos.len() == 2
+        assert missing.missing_repos[0] == "acme/alpha"
+        assert missing.missing_repos[1] == "acme/ghost"
+        assert missing.warnings.len() == 2
+        for w in missing.warnings {
+            assert w.code == "source_not_cached"
+            assert w.message.contains("is not cached")
+            assert w.message.contains("skill-manager sync")
+        }
+        assert !commands_test_is_dir(h.cache_root.clone())
+
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        std.sys.Fs.make_dir_all(h.project_skills_dir.clone())?
+        let stale = std.path.join(h.project_skills_dir.clone(), "stale")
+        std.sys.Fs.symlink(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read"), stale.clone())?
+        let partial = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert partial.missing_repos.len() == 1
+        assert partial.missing_repos[0] == "acme/ghost"
+        let read_done = commands_test_find_link(partial.links.clone(), "read")
+        if read_done is .Some(l) {
+            assert l.action == "created"
+        } else {
+            assert false
+        }
+        let stale_done = commands_test_find_link(partial.links.clone(), "stale")
+        assert stale_done.is_none()
+        assert skill_manager.links.is_symlink(stale.clone())
+
+        let read_only: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), read_only)?
+        let linked = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert linked.missing_repos.is_empty()
+        let read_exists = commands_test_find_link(linked.links.clone(), "read")
+        if read_exists is .Some(l) {
+            assert l.action == "exists"
+        } else {
+            assert false
+        }
+        let stale_removed = commands_test_find_link(linked.links.clone(), "stale")
+        if stale_removed is .Some(l) {
+            assert l.action == "removed"
+        } else {
+            assert false
+        }
+        assert !skill_manager.links.is_symlink(stale.clone())
+
+        let empty_decls: Vec<skill_manager.config.SkillRef> = []
+        commands_test_save_decl(h.project_decl.clone(), empty_decls)?
+        let target = std.path.join(h.cache_root.clone(), "acme/alpha/skills/read")
+        let skills_dir = h.project_skills_dir.clone()
+        for i in 0..4u64 {
+            let link = std.path.join(skills_dir, "stale-${i}")
+            std.sys.Fs.symlink(target, link)?
+        }
+        let refused: skill_manager.results.AppError = try {
+            let _ = run_link(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.base.clone(),
+                h.base.clone(),
+                false,
+                mut progress,
+            )?
+            skill_manager.results.AppError { code: "unexpected", message: "unexpected", exit_code: 1 }
+        } catch {
+            err => err
+        }
+        assert refused.code == "prune_refused"
+        assert refused.message.contains("--prune-all")
+        assert refused.message.contains("5")
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "stale-0"))
+        let allowed = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            true,
+            mut progress,
+        )?
+        assert allowed.links.len() == 5
+        for l in allowed.links {
+            assert l.action == "removed"
+        }
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "stale-0"))
+
+        for i in 0..5u64 {
+            let link = std.path.join(skills_dir, "sync-stale-${i}")
+            std.sys.Fs.symlink(target, link)?
+        }
+        let sync_refused: skill_manager.results.AppError = try {
+            let _ = run_sync(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.base.clone(),
+                h.base.clone(),
+                false,
+                mut progress,
+            )?
+            skill_manager.results.AppError { code: "unexpected", message: "unexpected", exit_code: 1 }
+        } catch {
+            err => err
+        }
+        assert sync_refused.code == "prune_refused"
+        let sync_allowed = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            true,
+            mut progress,
+        )?
+        assert sync_allowed.links.len() == 5
+        assert !skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "sync-stale-0"))
+    }
+}
+
+test "enable replace swaps declaration and retargets link while keeping cross-scope guard" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-replace-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/swap", "swap", "Swap alpha")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "alt/swap", "swap", "Swap beta")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let _ = run_source_add("acme/beta", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let initial_decls: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "swap", repo: "acme/alpha", path: "skills/swap" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), initial_decls)?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+
+        let refused: str = try {
+            let _ = run_enable(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                .Some("acme/beta"),
+                ["swap"],
+                false,
+                false,
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert refused.contains("already enabled from acme/alpha:skills/swap")
+
+        let replaced = run_enable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            .Some("acme/beta"),
+            ["swap"],
+            false,
+            true,
+            mut progress,
+        )?
+        assert replaced.outcomes.len() == 1
+        assert replaced.outcomes[0].action == "replaced"
+        assert replaced.outcomes[0].name == "swap"
+        assert replaced.outcomes[0].repo == "acme/beta"
+        assert replaced.outcomes[0].path == "alt/swap"
+        let decls = skill_manager.config.load_skill_declarations(h.project_decl.clone(), "project config")?
+        assert decls.skills.len() == 1
+        assert decls.skills[0].name == "swap"
+        assert decls.skills[0].repo == "acme/beta"
+        assert decls.skills[0].path == "alt/swap"
+        let swap_link = std.path.join(h.project_skills_dir.clone(), "swap")
+        let beta_target = std.path.join(h.cache_root.clone(), "acme/beta/alt/swap")
+        assert skill_manager.links.is_symlink(swap_link.clone())
+        assert skill_manager.links.link_points_to(swap_link.clone(), beta_target.clone())
+        if replaced.sync is .Some(sync) {
+            assert sync.links.len() == 1
+            assert sync.links[0].action == "updated"
+        } else {
+            assert false
+        }
+
+        let global_decls: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "swap", repo: "acme/beta", path: "alt/swap" },
+        ]
+        commands_test_save_decl(h.global_decl.clone(), global_decls)?
+        let cross: str = try {
+            let _ = run_enable(
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+                "project",
+                h.global_decl.clone(),
+                h.project_decl.clone(),
+                .Some("acme/alpha"),
+                ["swap"],
+                false,
+                true,
+                mut progress,
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert cross.contains("already enabled globally from acme/beta:alt/swap")
+        let after_cross = skill_manager.config.load_skill_declarations(h.project_decl.clone(), "project config")?
+        assert after_cross.skills.len() == 1
+        assert after_cross.skills[0].repo == "acme/beta"
+        assert skill_manager.links.link_points_to(swap_link.clone(), beta_target.clone())
+    }
+}
+
+test "source update isolates failures and reset discards dirty cache" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-reset-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let head_a1 = commands_test_head(work_a.clone())?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "skills/review", "review", "Review skill")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let head_b1 = commands_test_head(work_b.clone())?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let _ = run_source_add("acme/beta", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+
+        let alpha_cache = std.path.join(h.cache_root.clone(), "acme/alpha")
+        commands_test_write(
+            std.path.join(alpha_cache.clone(), "skills/read/SKILL.md"),
+            "---\nname: read\ndescription: Dirty local edit\n---\n",
+        )?
+        commands_test_write(std.path.join(alpha_cache.clone(), "untracked.txt"), "junk")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill v2")?
+        commands_test_write_skill(work_a.clone(), "skills/extra", "extra", "Extra skill")?
+        commands_test_commit(work_a.clone(), "v2", false)?
+        let head_a2 = commands_test_head(work_a.clone())?
+        assert head_a2 != head_a1
+        commands_test_write_skill(work_b.clone(), "skills/review", "review", "Review skill v2")?
+        commands_test_commit(work_b.clone(), "v2", false)?
+        let head_b2 = commands_test_head(work_b.clone())?
+        assert head_b2 != head_b1
+
+        let updated = run_source_update(.None, false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert updated.updates.len() == 2
+        let alpha_row = commands_test_find_source(updated.updates.clone(), "acme/alpha")
+        let beta_row = commands_test_find_source(updated.updates.clone(), "acme/beta")
+        if alpha_row is .Some(row) {
+            assert row.action == "failed"
+            assert row.commit == ""
+            assert !row.error.is_empty()
+            assert row.error.contains("git pull")
+        } else {
+            assert false
+        }
+        if beta_row is .Some(row) {
+            assert row.action == "updated"
+            assert row.commit == head_b2
+            if row.old_commit is .Some(old) {
+                assert old == head_b1
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let cfg_after_partial = skill_manager.config.load_global_config(h.global_cfg_path.clone())?
+        if cfg_after_partial.sources.get_view("acme/alpha") is .Some(src) {
+            assert src.commit == head_a1
+        } else {
+            assert false
+        }
+        if cfg_after_partial.sources.get_view("acme/beta") is .Some(src) {
+            assert src.commit == head_b2
+        } else {
+            assert false
+        }
+
+        let _ = commands_test_git(["checkout", "--detach"], alpha_cache.clone())?
+        let reset = run_source_update(.Some("acme/alpha"), true, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert reset.reset
+        assert reset.updates.len() == 1
+        assert reset.updates[0].repo == "acme/alpha"
+        assert reset.updates[0].action == "reset"
+        assert reset.updates[0].commit == head_a2
+        if reset.updates[0].old_commit is .Some(old) {
+            assert old == head_a1
+        } else {
+            assert false
+        }
+        assert reset.discarded.len() >= 2
+        let saw_modified: bool = false
+        let saw_untracked: bool = false
+        for entry in reset.discarded {
+            assert entry.repo == "acme/alpha"
+            if entry.path == "skills/read/SKILL.md" && entry.status == "M" {
+                saw_modified = true
+            }
+            if entry.path == "untracked.txt" && entry.status == "??" {
+                saw_untracked = true
+            }
+        }
+        assert saw_modified
+        assert saw_untracked
+        let cached_read = std.sys.Fs.read_text(std.path.join(alpha_cache.clone(), "skills/read/SKILL.md"))?
+        assert cached_read.contains("Read skill v2")
+        assert !commands_test_is_file(std.path.join(alpha_cache.clone(), "untracked.txt"))
+        assert commands_test_is_dir(std.path.join(alpha_cache.clone(), "skills/extra"))
+        assert skill_manager.sources.is_dirty(h.cache_root.clone(), "acme/alpha") is .Some(false)
+        assert skill_manager.sources.detached_head(h.cache_root.clone(), "acme/alpha") is .Some(false)
+        let cfg_after_reset = skill_manager.config.load_global_config(h.global_cfg_path.clone())?
+        if cfg_after_reset.sources.get_view("acme/alpha") is .Some(src) {
+            assert src.commit == head_a2
+        } else {
+            assert false
+        }
+    }
+}
+
+test "sync isolates source failures and skips prune" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-syncfail-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let head_a1 = commands_test_head(work_a.clone())?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "skills/review", "review", "Review skill")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let head_b1 = commands_test_head(work_b.clone())?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let initial_decls: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "review", repo: "acme/beta", path: "skills/review" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), initial_decls)?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let stale = std.path.join(h.project_skills_dir.clone(), "stale")
+        std.sys.Fs.symlink(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read"), stale.clone())?
+
+        let alpha_cache = std.path.join(h.cache_root.clone(), "acme/alpha")
+        commands_test_write(
+            std.path.join(alpha_cache.clone(), "skills/read/SKILL.md"),
+            "---\nname: read\ndescription: Dirty local edit\n---\n",
+        )?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill v2")?
+        commands_test_commit(work_a.clone(), "v2", false)?
+        commands_test_write_skill(work_b.clone(), "skills/review", "review", "Review skill v2")?
+        commands_test_commit(work_b.clone(), "v2", false)?
+        let head_b2 = commands_test_head(work_b.clone())?
+        assert head_b2 != head_b1
+        let failing_decls: Vec<skill_manager.config.SkillRef> = [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "review", repo: "acme/beta", path: "skills/review" },
+            skill_manager.config.SkillRef { name: "ghost", repo: "acme/ghost", path: "skills/ghost" },
+        ]
+        commands_test_save_decl(h.project_decl.clone(), failing_decls)?
+        let res = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert res.sources.len() == 3
+        let alpha_row = commands_test_find_source(res.sources.clone(), "acme/alpha")
+        let beta_row = commands_test_find_source(res.sources.clone(), "acme/beta")
+        let ghost_row = commands_test_find_source(res.sources.clone(), "acme/ghost")
+        if alpha_row is .Some(row) {
+            assert row.action == "failed"
+            assert row.commit == ""
+            assert row.error.contains("git pull")
+        } else {
+            assert false
+        }
+        if beta_row is .Some(row) {
+            assert row.action == "updated"
+            assert row.commit == head_b2
+        } else {
+            assert false
+        }
+        if ghost_row is .Some(row) {
+            assert row.action == "failed"
+            assert !row.error.is_empty()
+        } else {
+            assert false
+        }
+        let read_done = commands_test_find_link(res.links.clone(), "read")
+        let review_done = commands_test_find_link(res.links.clone(), "review")
+        let ghost_done = commands_test_find_link(res.links.clone(), "ghost")
+        assert read_done.is_none()
+        if review_done is .Some(l) {
+            assert l.action == "exists"
+        } else {
+            assert false
+        }
+        assert ghost_done.is_none()
+        assert res.links.len() == 1
+        assert skill_manager.links.is_symlink(std.path.join(h.project_skills_dir.clone(), "read"))
+        let stale_done = commands_test_find_link(res.links.clone(), "stale")
+        assert stale_done.is_none()
+        assert skill_manager.links.is_symlink(stale.clone())
+        assert res.warnings.is_empty()
+        let cfg = skill_manager.config.load_global_config(h.global_cfg_path.clone())?
+        if cfg.sources.get_view("acme/alpha") is .Some(src) {
+            assert src.commit == head_a1
+        } else {
+            assert false
+        }
+        if cfg.sources.get_view("acme/beta") is .Some(src) {
+            assert src.commit == head_b2
         } else {
             assert false
         }

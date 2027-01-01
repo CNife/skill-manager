@@ -60,6 +60,12 @@ priv fn source_action_word(action: str) -> str {
     if action == "cloned" {
         return "cloned"
     }
+    if action == "reset" {
+        return "reset"
+    }
+    if action == "failed" {
+        return "failed"
+    }
     ""
 }
 
@@ -380,15 +386,19 @@ priv fn format_outcomes(outcomes: Vec<Outcome>, color: bool) -> str {
 
 pub fn source_outcome(s: skill_manager.results.SourceEnsured) -> Outcome {
     let action: str = source_action_word(s.action)
-    let detail: str = if s.action == "updated" && s.old_commit is .Some(old) && !old.is_empty() {
+    let detail: str = if s.action == "failed" {
+        s.error.clone()
+    } else if s.action == "updated" && s.old_commit is .Some(old) && !old.is_empty() {
         "${skill_manager.results.short_sha(old)} → ${skill_manager.results.short_sha(s.commit)}"
     } else {
         skill_manager.results.short_sha(s.commit)
     }
+    let ok: bool = s.action != "failed"
     Outcome {
         label: s.repo.clone(),
         action: action,
         detail: detail,
+        ok: ok,
     }
 }
 
@@ -428,6 +438,55 @@ pub fn format_sync(
         return "Nothing to sync.\n"
     }
     format_outcomes(sync_outcomes(res, cwd, home), color)
+}
+
+pub fn format_link(
+    res: skill_manager.results.LinkRunResult,
+    cwd: str,
+    home: str,
+    color: bool,
+) -> str {
+    if res.links.is_empty() {
+        return "Nothing to link.\n"
+    }
+    let outcomes: Vec<Outcome> = []
+    for l in res.links {
+        outcomes.push(link_outcome(l, cwd, home))
+    }
+    format_outcomes(outcomes, color)
+}
+
+pub fn format_failed_sources(sources: Vec<skill_manager.results.SourceEnsured>, color: bool) -> str {
+    let commands: Vec<str> = []
+    let count: u64 = 0
+    for s in sources {
+        if s.action != "failed" {
+            continue
+        }
+        count += 1
+        let item: str = if !s.recovery.is_empty() {
+            s.recovery.clone()
+        } else {
+            "skill-manager source update --reset ${s.repo}"
+        }
+        if !commands.contains(item.clone()) {
+            commands.push(item)
+        }
+    }
+    if count == 0 {
+        return ""
+    }
+    let head: str = if count == 1 {
+        "1 source failed"
+    } else {
+        "${count} sources failed"
+    }
+    let out: str = skill_manager.style.paint(head, skill_manager.style.STYLE_DANGER, color)
+    out.push("; recover with:\n")
+    for cmd in commands {
+        out.push("  ${cmd}\n")
+    }
+    out
 }
 
 pub fn format_list(res: skill_manager.results.ListResult, color: bool, width: u64) -> str {
@@ -491,8 +550,14 @@ pub fn format_enable(
     let has_conflict: bool = false
     let has_mark: bool = false
     for outcome in res.outcomes {
-        let enabled_now: bool = outcome.action == "enabled"
-        let action: str = if enabled_now { "enabled" } else { "already enabled" }
+        let enabled_now: bool = outcome.action == "enabled" || outcome.action == "replaced"
+        let action: str = if outcome.action == "enabled" {
+            "enabled"
+        } else if outcome.action == "replaced" {
+            "replaced"
+        } else {
+            "already enabled"
+        }
         let mark: str = overlap_mark(outcome.enabled_globally, outcome.global_conflict)
         if mark == skill_manager.style.MARK_GLOBAL_CONFLICT {
             has_conflict = true

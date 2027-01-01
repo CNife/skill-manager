@@ -17,6 +17,14 @@ pub struct SourceEnsured {
     pub commit: str
     pub action: str
     pub old_commit: Option<str> = .None
+    pub error: str = ""
+    pub recovery: str = ""
+}
+
+pub struct DiscardedEntry {
+    pub repo: str
+    pub status: str
+    pub path: str
 }
 
 pub struct LinkDone {
@@ -30,6 +38,14 @@ pub struct SyncResult {
     pub scope: str
     pub sources: Vec<SourceEnsured> = []
     pub links: Vec<LinkDone> = []
+    pub warnings: Vec<WarningItem> = []
+}
+
+pub struct LinkRunResult {
+    pub scope: str
+    pub links: Vec<LinkDone> = []
+    pub warnings: Vec<WarningItem> = []
+    pub missing_repos: Vec<str> = []
 }
 
 pub struct SourceRow {
@@ -132,6 +148,8 @@ pub struct SourceRemoveResult {
 pub struct SourceUpdateResult {
     pub updates: Vec<SourceEnsured> = []
     pub warnings: Vec<WarningItem> = []
+    pub reset: bool = false
+    pub discarded: Vec<DiscardedEntry> = []
 }
 
 pub struct AvailableSkillItem {
@@ -167,6 +185,15 @@ pub struct DoctorResult {
 pub fn doctor_has_errors(res: DoctorResult) -> bool {
     for p in res.problems {
         if p.severity == "error" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn any_source_failed(sources: Vec<SourceEnsured>) -> bool {
+    for s in sources {
+        if s.action == "failed" {
             return true
         }
     }

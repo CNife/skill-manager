@@ -194,7 +194,7 @@ priv fn dispatch(
             skill_manager.render.write_stderr("Cancelled.\n")
             1u8
         }
-        skill_manager.cli_parse.ParsedCommand.Sync { global_scope } => {
+        skill_manager.cli_parse.ParsedCommand.Sync { global_scope, prune_all } => {
             let env = resolve_scope(global_scope)
             let progress = skill_manager.render.Progress.new(tty_out, color)
             let res = skill_manager.commands.run_sync(
@@ -205,18 +205,59 @@ priv fn dispatch(
                 env.scope,
                 env.cwd,
                 env.home,
+                prune_all,
                 mut progress,
             )?
+            let failed: bool = skill_manager.results.any_source_failed(res.sources.clone())
             if tty_out {
+                emit_warnings(res.warnings.clone(), color)
                 if res.sources.is_empty() && res.links.is_empty() {
                     skill_manager.render.write_stdout(
                         skill_manager.render.format_sync(res, env.cwd, env.home, color)
+                    )
+                } else if failed {
+                    skill_manager.render.write_stdout(
+                        skill_manager.render.format_failed_sources(res.sources.clone(), color)
                     )
                 }
             } else {
                 emit_line(skill_manager.toon.encode_sync(res))
             }
-            0u8
+            if failed {
+                1u8
+            } else {
+                0u8
+            }
+        }
+        skill_manager.cli_parse.ParsedCommand.Link { global_scope, prune_all } => {
+            let env = resolve_scope(global_scope)
+            let progress = skill_manager.render.Progress.new(tty_out, color)
+            let res = skill_manager.commands.run_link(
+                env.decl_path,
+                env.skills_dir,
+                env.cache_root,
+                env.scope,
+                env.cwd,
+                env.home,
+                prune_all,
+                mut progress,
+            )?
+            let missing: bool = !res.missing_repos.is_empty()
+            if tty_out {
+                emit_warnings(res.warnings.clone(), color)
+                if res.links.is_empty() && !missing {
+                    skill_manager.render.write_stdout(
+                        skill_manager.render.format_link(res, env.cwd, env.home, color)
+                    )
+                }
+            } else {
+                emit_line(skill_manager.toon.encode_link(res))
+            }
+            if missing {
+                1u8
+            } else {
+                0u8
+            }
         }
         skill_manager.cli_parse.ParsedCommand.List { global_scope, fields, full, filter } => {
             let env = resolve_scope(global_scope)
@@ -264,7 +305,7 @@ priv fn dispatch(
             }
             exit_code
         }
-        skill_manager.cli_parse.ParsedCommand.Enable { global_scope, include_all, repo, names } => {
+        skill_manager.cli_parse.ParsedCommand.Enable { global_scope, include_all, repo, names, replace } => {
             let env = resolve_scope(global_scope)
             let progress = skill_manager.render.Progress.new(tty_out, color)
             let res = skill_manager.commands.run_enable(
@@ -278,6 +319,7 @@ priv fn dispatch(
                 repo,
                 names,
                 include_all,
+                replace,
                 mut progress,
             )?
             if tty_out {
@@ -290,7 +332,7 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.Disable { global_scope, names } => {
+        skill_manager.cli_parse.ParsedCommand.Disable { global_scope, names, keep_link } => {
             let env = resolve_scope(global_scope)
             let progress = skill_manager.render.Progress.new(tty_out, color)
             let res = skill_manager.commands.run_disable(
@@ -301,6 +343,7 @@ priv fn dispatch(
                 env.cwd,
                 env.home,
                 names,
+                keep_link,
                 mut progress,
             )?
             if tty_out {
@@ -384,11 +427,12 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.SourceUpdate { repo, global_flag } => {
+        skill_manager.cli_parse.ParsedCommand.SourceUpdate { repo, global_flag, reset } => {
             let env = resolve_scope(false)
             let progress = skill_manager.render.Progress.new(tty_out, color)
             let res = skill_manager.commands.run_source_update(
                 repo,
+                reset,
                 env.global_cfg_path,
                 env.cache_root,
                 mut progress,
@@ -396,17 +440,26 @@ priv fn dispatch(
             if global_flag {
                 res.warnings.push(global_noop_warning("update"))
             }
+            let failed: bool = skill_manager.results.any_source_failed(res.updates.clone())
             if tty_out {
                 emit_warnings(res.warnings, color)
                 if res.updates.is_empty() {
                     skill_manager.render.write_stdout(
                         skill_manager.render.format_source_update(res, color)
                     )
+                } else if failed {
+                    skill_manager.render.write_stdout(
+                        skill_manager.render.format_failed_sources(res.updates.clone(), color)
+                    )
                 }
             } else {
                 emit_line(skill_manager.toon.encode_source_update(res))
             }
-            0u8
+            if failed {
+                1u8
+            } else {
+                0u8
+            }
         }
         skill_manager.cli_parse.ParsedCommand.SourceAvailableSkills { repo, include_all, fields, full, global_flag, filter } => {
             let env = resolve_scope(false)
