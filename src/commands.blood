@@ -1960,15 +1960,34 @@ pub fn run_source_update(repo: Option<str>, reset: bool, global_cfg_path: str, c
         }
         repos.sort()
     }
-    let actions: Vec<str> = ["updated", "up-to-date", "cloned", "reset", "failed"]
-    progress.begin(repos, actions)
+    let labels: Vec<str> = repos.clone()
+    let dirty_by_repo: Vec<Vec<skill_manager.sources.DirtyEntry>> = []
+    if reset {
+        for r in repos.clone() {
+            let cached = is_dir_follow(std.path.join(cache_root, r.clone()))
+            let dirty: Vec<skill_manager.sources.DirtyEntry> = []
+            if cached {
+                dirty = skill_manager.sources.dirty_entries(cache_root, r.clone())
+            }
+            for _ in 0..dirty.len() {
+                labels.push("")
+            }
+            dirty_by_repo.push(dirty)
+        }
+    } else {
+        for _ in 0..repos.len() {
+            dirty_by_repo.push([])
+        }
+    }
+    let actions: Vec<str> = ["updated", "up-to-date", "cloned", "reset", "discard", "failed"]
+    progress.begin(labels, actions)
     let updates: Vec<skill_manager.results.SourceEnsured> = []
     let discarded: Vec<skill_manager.results.DiscardedEntry> = []
     for i in 0..repos.len() {
         let r = repos[i].clone()
         let cached = is_dir_follow(std.path.join(cache_root, r.clone()))
         if reset && cached {
-            let dirty = skill_manager.sources.dirty_entries(cache_root, r.clone())
+            let dirty = dirty_by_repo[i].clone()
             for entry in dirty {
                 discarded.push(skill_manager.results.DiscardedEntry {
                     repo: r.clone(),
