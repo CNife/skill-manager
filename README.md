@@ -62,7 +62,7 @@ Pin a release with `github:CNife/skill-manager@vX.Y.Z`.
 
 ### From source
 
-Requires `blood` v0.0.19 and `clang`:
+Requires `blood` v0.0.30 and `clang`:
 
 ```bash
 git clone https://github.com/CNife/skill-manager.git

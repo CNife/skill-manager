@@ -423,7 +423,7 @@ dec_batch_ops = ael.Decision("batch-enable-disable") {
 
 dec_blood_native_binary = ael.Decision("blood-native-binary") {
     title = "Distribute native Blood binaries via GitHub Releases"
-    statement = "The CLI is compiled with Blood v0.0.19 into prebuilt GitHub Release binaries for Linux x86_64, Linux arm64, and macOS arm64, checksummed in SHA256SUMS.txt and installed through scripts/install.sh, GitHub Releases, or mise's github backend. Version comes from v* git tags via scripts/gen-version.sh; PyPI publishing is removed."
+    statement = "The CLI is compiled with Blood v0.0.30 into prebuilt GitHub Release binaries for Linux x86_64, Linux arm64, and macOS arm64, checksummed in SHA256SUMS.txt and installed through scripts/install.sh, GitHub Releases, or mise's github backend. Version comes from v* git tags via scripts/gen-version.sh; PyPI publishing is removed."
     rationale = "Matches the single native binary distribution model, removes the Python runtime, and avoids maintaining platform wheels for a native tool."
     rejected_alternatives = {
         "pypi-wheels": "Maintains Python packaging and platform wheel infrastructure for a native binary tool."

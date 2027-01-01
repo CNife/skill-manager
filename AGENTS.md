@@ -1,6 +1,6 @@
 # skill-manager
 
-项目级声明式 Agent Skill 管理工具（Blood v0.0.19 / `pkg/tui` / `pkg/terminal` / `pkg/ansi` / `just`）。
+项目级声明式 Agent Skill 管理工具（Blood v0.0.30 / `pkg/tui` / `pkg/terminal` / `pkg/ansi` / `just`）。
 
 ## 工作区
 
