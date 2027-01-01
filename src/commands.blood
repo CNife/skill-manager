@@ -767,6 +767,7 @@ pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_roo
     skill_manager.results.ListResult {
         scope: scope.clone(),
         decl_file: decl_path.clone(),
+        filter: filter.clone(),
         skills: skills,
         source_rows: source_rows,
         warnings: warnings,
@@ -1353,12 +1354,16 @@ priv fn doctor_scope_checks(scope_label: str, decls: skill_manager.config.SkillD
                     } catch {
                         std.sys.IoError { .. } => .None
                     }
-                    let shown_target: str = if target_opt is .Some(t) { t.clone() } else { full.clone() }
+                    let message: str = if target_opt is .Some(t) {
+                        "link '${entry.name}' points to ${t.clone()} outside the source cache and no declaration references it"
+                    } else {
+                        "link '${entry.name}' at ${full.clone()} has an unreadable symlink target and no declaration references it"
+                    }
                     problems.push(skill_manager.results.DoctorProblem {
                         code: "unmanaged_link",
                         scope: scope_label.clone(),
                         severity: "info",
-                        message: "link '${entry.name}' points to ${shown_target} outside the source cache and no declaration references it",
+                        message: message,
                         fix: "No action needed; declare it with enable if you want skill-manager to manage it",
                         name: .Some(entry.name.clone()),
                     })

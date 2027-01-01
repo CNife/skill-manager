@@ -903,7 +903,13 @@ priv fn available_command(repo_filter: Option<str>, include_all: bool, filter: O
     }
     if filter is .Some(f) {
         cmd.push(" --filter ")
-        cmd.push(f.clone())
+        if f.contains(" ") {
+            cmd.push("\"")
+            cmd.push(f.clone())
+            cmd.push("\"")
+        } else {
+            cmd.push(f.clone())
+        }
     }
     cmd
 }
@@ -1040,6 +1046,9 @@ priv fn home_summary(res: skill_manager.results.HomeResult) -> str {
 
 priv fn skills_table_or_zero(list: skill_manager.results.ListResult, selected: Vec<str>) -> ToonValue {
     if list.skills.is_empty() {
+        if list.filter is .Some(f) {
+            return ToonValue.Str("0 skills match filter '${f}' in ${list.decl_file}")
+        }
         return ToonValue.Str("0 skills declared in ${list.decl_file}")
     }
     let rows: Vec<ToonValue> = []
@@ -1090,6 +1099,10 @@ priv fn list_help(res: skill_manager.results.ListResult, warnings_truncated: boo
     }
     let total: u64 = res.skills.len()
     if total == 0 {
+        if res.filter is .Some(_) {
+            add_help(mut help, scope_cmd(res.scope, "list"))
+            return help
+        }
         add_help(mut help, scope_cmd(res.scope, "source available-skills"))
         add_help(mut help, scope_cmd(res.scope, "enable <owner/repo> <name>"))
         return help

@@ -51,6 +51,7 @@ pub struct SkillStatus {
 pub struct ListResult {
     pub scope: str
     pub decl_file: str
+    pub filter: Option<str> = .None
     pub skills: Vec<SkillStatus> = []
     pub source_rows: Vec<SourceRow> = []
     pub warnings: Vec<WarningItem> = []

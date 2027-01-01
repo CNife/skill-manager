@@ -831,6 +831,17 @@ test "list and home report empty and declared states" {
         )?
         assert only_ghost.skills.len() == 1
         assert only_ghost.skills[0].name == "ghost"
+        let no_match = run_list(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            .Some("nomatch"),
+            h.global_decl.clone(),
+        )?
+        assert no_match.skills.is_empty()
+        assert no_match.filter is .Some("nomatch")
 
         let home = run_home(
             "skill-manager",

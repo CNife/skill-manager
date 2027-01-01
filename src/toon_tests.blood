@@ -629,3 +629,17 @@ test "encode_source results append global noop warnings" {
     assert out.contains("warnings[1]{code,message}:\n  global_noop,\"--global is not needed for 'source list'; sources are always shared\"")
     assert out.contains("help[1]: skill-manager source add <owner/repo>")
 }
+
+test "filtered list zero state reports the filter instead of empty declarations" {
+    let res = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        filter: .Some("zzz"),
+        skills: [],
+    }
+    let out: str = encode_list(res, .None, false)
+    assert out.contains("skills: 0 skills match filter 'zzz' in .skill-manager.json")
+    assert out.contains("help[1]: skill-manager list")
+    assert !out.contains("source available-skills")
+    assert !out.contains("0 skills declared")
+}

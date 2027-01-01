@@ -9,7 +9,7 @@
 - `sync-preserve-external` 遇到指向其他目标的外部符号链接或本地实体目录时跳过覆写（TOON 行 `action` 为 `skipped` 且带 `reason`，说明已有实体目录或外部软链指向何处与可执行提示），不破坏用户文件。
 - `sync-upstream-pull` 上游推送新提交后，`sync` 拉取更新并推进 `config.json` 中记录的 HEAD。
 - `list-dual-track` `list` 在非 TTY 输出带 `summary` 与表头的 TOON，在 TTY 输出带 `Sources`/`Skills` 圆角表格的 Human 输出并遵循 `NO_COLOR`。
-- `list-filter` `list --filter <substr>` 大小写不敏感子串匹配 `name`/`repo`/`path` 并只返回匹配技能行。
+- `list-filter` `list --filter <substr>` 大小写不敏感子串匹配 `name`/`repo`/`path` 并只返回匹配技能行；无命中时 TOON 输出 `0 skills match filter '<substr>'` 且 Human 输出 `No skills match filter '<substr>'.`。
 - `sync-github-live` 在 `--mode github` 下对 `CNife/skill-manager` 自身（`path: ".agents/skills/verify-skill-manager"`）执行真实 HTTPS 克隆与同步，并断言链接目标、`SKILL.md`、`config.json` HEAD、稀疏工作树与非 TTY TOON 输出。
 
 ## How to get to it (user POV)

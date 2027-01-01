@@ -125,7 +125,7 @@ Ensures every Source referenced by the active scope's declaration is cloned or u
 
 ### `list [--global] [--fields a,b] [--full] [--filter <substr>]`
 
-Lists declared skills with link status (`linked`, `broken`, `external`, `unlinked`) and cached source status, plus a `summary` and cross-scope marks (`⊕` benign overlap, `⚠` conflict). Default fields: `name,link,repo,path`; extra fields: `target,enabled_globally,global_conflict`. `--filter <substr>` keeps rows whose `name`, `repo`, or `path` contains the substring (case-insensitive). `--full` disables truncation of warnings; truncated warnings suggest `skill-manager [--global] list --full`.
+Lists declared skills with link status (`linked`, `broken`, `external`, `unlinked`) and cached source status, plus a `summary` and cross-scope marks (`⊕` benign overlap, `⚠` conflict). Default fields: `name,link,repo,path`; extra fields: `target,enabled_globally,global_conflict`. `--filter <substr>` keeps rows whose `name`, `repo`, or `path` contains the substring (case-insensitive); a zero-match filter reports `0 skills match filter '<substr>'` instead of an empty declaration state. `--full` disables truncation of warnings; truncated warnings suggest `skill-manager [--global] list --full`.
 
 ### `enable [--global] [--all] <owner/repo> <name>...` / `enable [--global] [--all] <name>...`
 

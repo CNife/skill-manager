@@ -97,7 +97,7 @@ priv fn link_target_display(link: str) -> str needs { std.sys.Fs } {
     if resolved is .Some(actual) {
         return actual.clone()
     }
-    link.clone()
+    "<unreadable target>"
 }
 
 pub fn is_managed_link(link: str, cache_root: str) -> bool needs { std.sys.Fs } {

@@ -178,6 +178,12 @@ test "list empty state is one sentence" {
         decl_file: ".skill-manager.json",
     }
     assert format_list(res, false, 100u64) == "No skills enabled yet. Run 'skill-manager' for the board or 'skill-manager source available-skills' to discover skills.\n"
+    let filtered = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        filter: .Some("zzz"),
+    }
+    assert format_list(filtered, false, 100u64) == "No skills match filter 'zzz'.\n"
 }
 
 test "list folds wide column on narrow width without ellipsis" {

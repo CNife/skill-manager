@@ -431,6 +431,9 @@ pub fn format_sync(
 }
 
 pub fn format_list(res: skill_manager.results.ListResult, color: bool, width: u64) -> str {
+    if res.skills.is_empty() && res.filter is .Some(f) {
+        return "No skills match filter '${f}'.\n"
+    }
     if res.skills.is_empty() && res.source_rows.is_empty() {
         return "${NO_SKILLS}\n"
     }

@@ -57,11 +57,6 @@ priv fn all_not_supported(cmd: str) -> skill_manager.results.AppError {
     usage(message, help_lines(cmd))
 }
 
-priv fn global_not_supported(cmd: str) -> skill_manager.results.AppError {
-    let message = "`--global` is not supported for `$cmd`; it applies to sync, list, enable, disable, doctor, and the root command"
-    usage(message, help_lines(cmd))
-}
-
 priv fn unknown_command(cmd: str) -> skill_manager.results.AppError {
     let message = "unknown command `$cmd`"
     let help: Vec<str> = []
@@ -497,9 +492,6 @@ priv fn parse_source(
         let opts = parse_options(tokens, post, "source", false, false, false, false, false, [])?
         if opts.help {
             return .Help { text: help_text("source") }
-        }
-        if global_flag {
-            fail global_not_supported("source")
         }
         if opts.positionals.len() > 0 {
             fail unexpected_argument(opts.positionals[0].clone(), "source")

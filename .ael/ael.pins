@@ -23,7 +23,7 @@
     "invariant.sync-never-overwrites-external-entries": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/sync-and-links.md": {
-          "content_hash": "93af654a2ea390f89bbb23f5e7ac8e348d45d38bbc6f02f3ef49874eb537dfa6"
+          "content_hash": "fff04d0f85ac2c6cf2e8d562c70ff0f5e5f592aab24af96cfe5def9f212bd40c"
         },
         "src/links_tests.blood": {
           "content_hash": "a089e6563572bf3b75d19271277136fb5887979d5f2103a8d7fe0eba7b4a0e74"
