@@ -140,7 +140,7 @@ priv fn git_readonly(args: Vec<str>, cache_root: str, repo: str) -> Option<str> 
     result
 }
 
-pub fn clone_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str, url_override: Option<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+pub fn clone_repo(repo: str, cache_root: str, url_override: Option<str>) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
     let actual_url: str = if url_override is .Some(u) {
         u.clone()
     } else {
@@ -183,11 +183,18 @@ pub fn clone_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig
     }
     let raw_head = run_git(["rev-parse", "HEAD"], dest)?
     let head: str = raw_head.trim().clone()
-    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: head.clone(), url: actual_url.clone() })
+    (head, actual_url)
+}
+
+pub fn clone_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str, url_override: Option<str>) -> str needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+    let cloned = clone_repo(repo.clone(), cache_root, url_override)?
+    let head = cloned.0.clone()
+    let actual_url = cloned.1.clone()
+    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: head.clone(), url: actual_url })
     head
 }
 
-pub fn pull_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+pub fn pull_repo(repo: str, cache_root: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
     let dest = std.path.join(cache_root, repo)
     if !path_is_dir(dest) {
         fail SourceError { message: "source repo '$repo' is not cached" }
@@ -198,12 +205,6 @@ pub fn pull_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig,
     let new_raw = run_git(["rev-parse", "HEAD"], dest)?
     let new: str = new_raw.trim().clone()
     apply_materialization(dest)?
-    let url: str = if global_cfg.sources.get_view(repo) is .Some(src) {
-        src.url.clone()
-    } else {
-        repo_url(repo)
-    }
-    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: new.clone(), url })
     (old, new)
 }
 
@@ -240,7 +241,7 @@ pub fn dirty_entries(cache_root: str, repo: str) -> Vec<DirtyEntry> needs { std.
     entries
 }
 
-pub fn reset_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig, cache_root: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+pub fn reset_repo(repo: str, cache_root: str) -> (str, str) needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
     let dest = std.path.join(cache_root, repo)
     if !path_is_dir(dest) {
         fail SourceError { message: "source repo '$repo' is not cached" }
@@ -274,12 +275,6 @@ pub fn reset_source(repo: str, mut global_cfg: skill_manager.config.GlobalConfig
     apply_materialization(dest.clone())?
     let new_raw = run_git(["rev-parse", "HEAD"], dest)?
     let new: str = new_raw.trim().clone()
-    let url: str = if global_cfg.sources.get_view(repo) is .Some(src) {
-        src.url.clone()
-    } else {
-        repo_url(repo)
-    }
-    global_cfg.sources.insert(repo.clone(), skill_manager.config.Source { repo: repo.clone(), commit: new.clone(), url })
     (old, new)
 }
 
@@ -316,6 +311,263 @@ pub fn is_dirty(cache_root: str, repo: str) -> Option<bool> needs { std.sys.Proc
         return .Some(!text.is_empty())
     }
     .None
+}
+
+pub fn ls_remote_head(url: str, cwd: str) -> str needs { std.sys.Process, std.sys.Fs } fails { SourceError } {
+    let out = run_git(["ls-remote", "--quiet", url.clone(), "HEAD"], cwd)?
+    for line in out.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let end = first_ws(trimmed)
+        let sha = trimmed[0..end].trim()
+        if !sha.is_empty() {
+            return sha.clone()
+        }
+    }
+    fail SourceError { message: "git ls-remote $url returned no HEAD" }
+}
+
+pub fn head_committed_at(cache_root: str, repo: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    git_readonly(["log", "-1", "--format=%cI"], cache_root, repo)
+}
+
+priv fn first_ws(s: str) -> u64 {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            return i
+        }
+        i += 1
+    }
+    s.len()
+}
+
+priv fn find_tab(s: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < s.len() {
+        if s.byte(i) == '\t' {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn is_skill_md_path(path: str) -> bool {
+    path == "SKILL.md" || path.ends_with("/SKILL.md")
+}
+
+priv fn skill_dir_of_path(path: str) -> str {
+    if path == "SKILL.md" {
+        return "."
+    }
+    path[0..path.len() - 9].clone()
+}
+
+priv fn repo_tail(repo: str) -> str {
+    let start: u64 = 0u64
+    for i in 0..repo.len() {
+        if repo.byte(i) == '/' {
+            start = i + 1
+        }
+    }
+    if start < repo.len() {
+        return repo[start..repo.len()].clone()
+    }
+    repo.clone()
+}
+
+priv fn dir_tail(dir: str) -> str {
+    let start: u64 = 0u64
+    for i in 0..dir.len() {
+        if dir.byte(i) == '/' {
+            start = i + 1
+        }
+    }
+    if start < dir.len() {
+        return dir[start..dir.len()].clone()
+    }
+    dir.clone()
+}
+
+priv fn skill_name_for_dir(dir: str, repo: str) -> str {
+    if dir == "." {
+        return repo_tail(repo)
+    }
+    dir_tail(dir)
+}
+
+priv fn tree_skill_dirs(cache_root: str, repo: str, rev: str) -> Option<Vec<str>> needs { std.sys.Process } {
+    let dest = std.path.join(cache_root, repo)
+    let out_opt: Option<str> = try {
+        .Some(run_git(["-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", rev.clone()], dest)?)
+    } catch {
+        SourceError { .. } => .None
+    }
+    let .Some(raw) = out_opt else {
+        return .None
+    }
+    let seen: Set<str> = Set.new()
+    let dirs: Vec<str> = []
+    for line in raw.lines() {
+        let path = line.trim()
+        if path.is_empty() || !is_skill_md_path(path.clone()) {
+            continue
+        }
+        let dir = skill_dir_of_path(path.clone())
+        if !seen.contains(dir.clone()) {
+            seen.insert(dir.clone())
+            dirs.push(dir)
+        }
+    }
+    dirs.sort()
+    .Some(dirs)
+}
+
+priv fn dir_contains(dir: str, path: str) -> bool {
+    if dir == "." {
+        return true
+    }
+    if path == dir {
+        return true
+    }
+    path.starts_with(dir) && path.len() > dir.len() && path.byte(dir.len()) == '/'
+}
+
+priv fn deepest_containing_dir(old_dirs: Vec<str>, new_dirs: Vec<str>, path: str) -> Option<str> {
+    let best_old: Option<u64> = .None
+    let best_new: Option<u64> = .None
+    let best_len: u64 = 0u64
+    for i in 0..old_dirs.len() {
+        let d = old_dirs[i]
+        if dir_contains(d, path) && d.len() > best_len {
+            best_old = .Some(i)
+            best_new = .None
+            best_len = d.len()
+        }
+    }
+    for i in 0..new_dirs.len() {
+        let d = new_dirs[i]
+        if dir_contains(d, path) && d.len() > best_len {
+            best_old = .None
+            best_new = .Some(i)
+            best_len = d.len()
+        }
+    }
+    if best_old is .Some(i) {
+        return .Some(old_dirs[i].clone())
+    }
+    if best_new is .Some(i) {
+        return .Some(new_dirs[i].clone())
+    }
+    .None
+}
+
+priv fn push_unique(mut items: Vec<str>, item: str) {
+    if !items.contains(item.clone()) {
+        items.push(item.clone())
+    }
+}
+
+priv fn format_change_group(prefix: str, names: Vec<str>) -> str {
+    if names.is_empty() {
+        return ""
+    }
+    let count: u64 = names.len()
+    let line: str = "${prefix}${count}: "
+    let shown: u64 = if count > 3u64 { 3u64 } else { count }
+    for i in 0..shown {
+        if i > 0u64 {
+            line.push(", ")
+        }
+        line.push(names[i].clone())
+    }
+    if count > 3u64 {
+        line.push(", +")
+        std.text.push_u64(mut line, count - 3u64)
+        line.push(" more")
+    }
+    line
+}
+
+pub fn skill_changes(cache_root: str, repo: str, old_commit: str, new_commit: str) -> str needs { std.sys.Process, std.sys.Fs } {
+    let old_dirs_opt = tree_skill_dirs(cache_root.clone(), repo.clone(), old_commit.clone())
+    let new_dirs_opt = tree_skill_dirs(cache_root.clone(), repo.clone(), new_commit.clone())
+    if old_dirs_opt is .None || new_dirs_opt is .None {
+        return ""
+    }
+    let old_dirs: Vec<str> = old_dirs_opt ?? []
+    let new_dirs: Vec<str> = new_dirs_opt ?? []
+    let dest = std.path.join(cache_root, repo.clone())
+    let diff_range: str = "${old_commit}..${new_commit}"
+    let diff_opt: Option<str> = try {
+        .Some(run_git(["-c", "core.quotePath=false", "diff", "--name-status", "--no-renames", diff_range], dest)?)
+    } catch {
+        SourceError { .. } => .None
+    }
+    let .Some(raw) = diff_opt else {
+        return ""
+    }
+    let added: Vec<str> = []
+    let modified: Vec<str> = []
+    let removed: Vec<str> = []
+    for line in raw.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let tab_opt = find_tab(line.clone())
+        if tab_opt is .None {
+            continue
+        }
+        let tab = tab_opt ?? 0u64
+        let status = line[0..tab].trim()
+        let path = line[tab + 1..line.len()].trim()
+        if path.is_empty() {
+            continue
+        }
+        if is_skill_md_path(path.clone()) {
+            let dir = skill_dir_of_path(path.clone())
+            let name = skill_name_for_dir(dir, repo)
+            if status == "A" {
+                push_unique(mut added, name)
+            } else if status == "D" {
+                push_unique(mut removed, name)
+            } else {
+                push_unique(mut modified, name)
+            }
+            continue
+        }
+        let containing_opt = deepest_containing_dir(old_dirs, new_dirs, path.clone())
+        if containing_opt is .Some(dir) {
+            let name = skill_name_for_dir(dir, repo)
+            if !added.contains(name.clone()) && !removed.contains(name.clone()) {
+                push_unique(mut modified, name)
+            }
+        }
+    }
+    added.sort()
+    modified.sort()
+    removed.sort()
+    let parts: Vec<str> = []
+    let added_part = format_change_group("+", added)
+    if !added_part.is_empty() {
+        parts.push(added_part)
+    }
+    let modified_part = format_change_group("~", modified)
+    if !modified_part.is_empty() {
+        parts.push(modified_part)
+    }
+    let removed_part = format_change_group("-", removed)
+    if !removed_part.is_empty() {
+        parts.push(removed_part)
+    }
+    if parts.is_empty() {
+        return "no skill changes"
+    }
+    std.text.join(parts, "; ")
 }
 
 pub fn list_cached_repos(cache_root: str) -> Vec<str> needs { std.sys.Fs } {

@@ -63,6 +63,12 @@ priv fn source_action_word(action: str) -> str {
     if action == "reset" {
         return "reset"
     }
+    if action == "would_update" {
+        return "would update"
+    }
+    if action == "would_clone" {
+        return "would clone"
+    }
     if action == "failed" {
         return "failed"
     }
@@ -84,6 +90,21 @@ priv fn link_action_word(action: str) -> str {
     }
     if action == "skipped" {
         return "skipped"
+    }
+    if action == "would_create" {
+        return "would create"
+    }
+    if action == "would_update" {
+        return "would update"
+    }
+    if action == "would_skip" {
+        return "would skip"
+    }
+    if action == "would_prune" {
+        return "would prune"
+    }
+    if action == "unchanged" {
+        return "unchanged"
     }
     action.clone()
 }
@@ -388,8 +409,13 @@ pub fn source_outcome(s: skill_manager.results.SourceEnsured) -> Outcome {
     let action: str = source_action_word(s.action)
     let detail: str = if s.action == "failed" {
         s.error.clone()
-    } else if s.action == "updated" && s.old_commit is .Some(old) && !old.is_empty() {
-        "${skill_manager.results.short_sha(old)} → ${skill_manager.results.short_sha(s.commit)}"
+    } else if (s.action == "updated" || s.action == "would_update") && s.old_commit is .Some(old) && !old.is_empty() {
+        let base: str = "${skill_manager.results.short_sha(old)} → ${skill_manager.results.short_sha(s.commit)}"
+        if !s.changes.is_empty() {
+            "${base} (${s.changes})"
+        } else {
+            base
+        }
     } else {
         skill_manager.results.short_sha(s.commit)
     }
@@ -898,6 +924,81 @@ pub fn format_available_skills(
         title.push(")")
         let columns: Vec<str> = ["skill", "path"]
         out.push(render_section(title, columns, rows, "", color, width))
+    }
+    out
+}
+
+priv fn display_or_empty(path: str, cwd: str, home: str) -> str {
+    if path.is_empty() {
+        return ""
+    }
+    skill_manager.paths.display_path(path, cwd, home)
+}
+
+priv fn bool_word(value: bool) -> str {
+    if value {
+        return "yes"
+    }
+    "no"
+}
+
+pub fn format_show(res: skill_manager.results.ShowResult, cwd: str, home: str, color: bool, width: u64) -> str {
+    let out: str = ""
+    let title: str = "Skill '${res.name}'"
+    out.push(skill_manager.style.paint(title, skill_manager.style.STYLE_TITLE, color))
+    out.push("\n")
+    let scope_rows: Vec<Vec<Cell>> = []
+    for row in res.scopes {
+        let cells: Vec<Cell> = []
+        cells.push(plain_cell(row.scope))
+        cells.push(plain_cell(bool_word(row.declared)))
+        cells.push(plain_cell(row.repo))
+        cells.push(plain_cell(row.path))
+        cells.push(styled_cell(row.link, status_code(row.link)))
+        cells.push(plain_cell(skill_manager.paths.display_path(row.link_path, cwd, home)))
+        cells.push(plain_cell(display_or_empty(row.target, cwd, home)))
+        scope_rows.push(cells)
+    }
+    let scope_cols: Vec<str> = ["scope", "declared", "repo", "path", "link", "link_path", "target"]
+    out.push(render_section("Scopes", scope_cols, scope_rows, "", color, width))
+    if !res.sources.is_empty() {
+        let source_rows: Vec<Vec<Cell>> = []
+        for src in res.sources {
+            let cells: Vec<Cell> = []
+            cells.push(plain_cell(src.repo))
+            cells.push(plain_cell(bool_word(src.cached)))
+            cells.push(plain_cell(if src.commit.is_empty() { "-" } else { src.commit.clone() }))
+            cells.push(plain_cell(if src.committed_at.is_empty() { "-" } else { src.committed_at.clone() }))
+            cells.push(plain_cell(bool_word(src.dirty)))
+            cells.push(plain_cell(skill_manager.paths.display_path(src.cache_dir, cwd, home)))
+            source_rows.push(cells)
+        }
+        let source_cols: Vec<str> = ["repo", "cached", "commit", "committed_at", "dirty", "cache_dir"]
+        out.push(render_section("Sources", source_cols, source_rows, "", color, width))
+    }
+    if res.skill is .Some(skill) {
+        let info_rows: Vec<Vec<Cell>> = []
+        let info: Vec<Cell> = []
+        info.push(plain_cell(skill.name))
+        info.push(plain_cell(skill.description))
+        info.push(plain_cell(bool_word(skill.internal)))
+        info.push(plain_cell(skill_manager.paths.display_path(skill.dir, cwd, home)))
+        info_rows.push(info)
+        let info_cols: Vec<str> = ["name", "description", "internal", "dir"]
+        out.push(render_section("Skill", info_cols, info_rows, "", color, width))
+        if !skill.files.is_empty() {
+            let file_rows: Vec<Vec<Cell>> = []
+            for f in skill.files {
+                let cells: Vec<Cell> = []
+                cells.push(plain_cell(f.clone()))
+                file_rows.push(cells)
+            }
+            let file_cols: Vec<str> = ["entry"]
+            out.push(render_section("Files", file_cols, file_rows, "", color, width))
+        }
+    } else {
+        out.push(skill_manager.style.paint("skill: not cached", skill_manager.style.STYLE_MUTED, color))
+        out.push("\n")
     }
     out
 }

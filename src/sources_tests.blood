@@ -142,21 +142,15 @@ test "clone_source materializes sparse slice and pull_source updates head" {
         let still: str = current_head(cache_root.clone(), "owner/repo") ?? ""
         assert still == head
         assert !sources_test_is_file(std.path.join(dest.clone(), "skills/gamma/SKILL.md"))
-        let (old_head, new_head) = pull_source("owner/repo", mut cfg, cache_root.clone())?
+        let (old_head, new_head) = pull_repo("owner/repo", cache_root.clone())?
         assert old_head == head
         assert new_head != head
         let after: str = current_head(cache_root.clone(), "owner/repo") ?? ""
         assert after == new_head
         assert sources_test_is_file(std.path.join(dest.clone(), "skills/gamma/SKILL.md"))
         assert std.sys.Fs.read_text(std.path.join(dest, "skills/alpha/SKILL.md"))? == "# alpha v2\n"
-        if cfg.sources.get_view("owner/repo") is .Some(src) {
-            assert src.commit == new_head
-            assert src.url == url
-        } else {
-            assert false
-        }
         let missing_err: str = try {
-            let _ = pull_source("missing/repo", mut cfg, cache_root.clone())?
+            let _ = pull_repo("missing/repo", cache_root.clone())?
             "unexpected"
         } catch {
             err => err.message.clone()
@@ -244,5 +238,38 @@ test "cached repo queries and remove_source update cache state" {
         assert detached_head(cache_root.clone(), "owner/state").is_none()
         assert is_dirty(cache_root.clone(), "owner/state").is_none()
         assert current_head(cache_root, "missing/repo").is_none()
+    }
+}
+
+test "skill_changes aggregates added modified removed skills and ignores noise" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-sources-changes-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = std.r#test.TempDir.path(tmp)
+        let (work, bare) = sources_test_init_remote(base.clone(), "changes")?
+        sources_test_write(std.path.join(work.clone(), "README.md"), "# repo\n")?
+        let initial_skills: Vec<str> = ["alpha", "beta", "s1", "s2", "s3", "s4"]
+        let work_dir = work.clone()
+        for name in initial_skills {
+            sources_test_write(std.path.join(work_dir, "skills/${name}/SKILL.md"), "---\nname: ${name}\ndescription: ${name}\n---\n")?
+        }
+        sources_test_commit_push(work.clone(), "init", true)?
+        let cache_root = std.path.join(base.clone(), "cache")
+        let url = "file://$bare"
+        let cloned = clone_repo("owner/changes", cache_root.clone(), .Some(url.clone()))?
+        let first_head = cloned.0.clone()
+
+        sources_test_write(std.path.join(work.clone(), "README.md"), "# repo v2\n")?
+        sources_test_write(std.path.join(work.clone(), "skills/alpha/SKILL.md"), "---\nname: alpha\ndescription: v2\n---\n")?
+        sources_test_write(std.path.join(work.clone(), "skills/gamma/SKILL.md"), "---\nname: gamma\ndescription: new\n---\n")?
+        for name in ["s1", "s2", "s3", "s4"] {
+            sources_test_write(std.path.join(work_dir, "skills/${name}/SKILL.md"), "---\nname: ${name}\ndescription: v2\n---\n")?
+        }
+        std.sys.Fs.remove(std.path.join(work.clone(), "skills/beta/SKILL.md"))?
+        sources_test_commit_push(work.clone(), "update", false)?
+        let pulled = pull_repo("owner/changes", cache_root.clone())?
+        assert pulled.0 == first_head
+        let changes = skill_changes(cache_root.clone(), "owner/changes", pulled.0.clone(), pulled.1.clone())
+        assert changes == "+1: gamma; ~5: alpha, s1, s2, +2 more; -1: beta"
     }
 }

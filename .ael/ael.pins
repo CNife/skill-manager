@@ -3,10 +3,10 @@
     "constraint.offline-deterministic-tests": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/README.md": {
-          "content_hash": "ada23127e81f46538a8f06d4095edc2a0af78dcec0e7383b02c78f97da86dd49"
+          "content_hash": "599ec3b147fb1d98e9eaf28ab17f63db5c02862f287104e4462edb0fac3571e9"
         },
         "src/sources_tests.blood": {
-          "content_hash": "8637d3afc35278c512ba951cd10d7910d60d98b656ae0dc7032e3166e186fdc0"
+          "content_hash": "62eea6d8f7951e45e834c11e9ed09c73a83672fe3ad6964e7fd80da0e874c4c7"
         }
       }
     },
@@ -23,20 +23,20 @@
     "invariant.empty-declaration-prune-guard": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/sync-and-links.md": {
-          "content_hash": "3f0f774c639dcd23465aa47194aef2294e65594a963b11509f29f1e82b4fedd6"
+          "content_hash": "20a06750320fbf4871d924f7aaf9cc9023c870d337b81dbae3ffda4ac4657681"
         },
         "src/commands_tests.blood": {
-          "content_hash": "6fd5d7610039409b7965da38075631c29ac5ef91a882ff755ea99c211d19fd94"
+          "content_hash": "f11b06ef96079bde1dc52135916c7dea0c7f4b136c9c37792144ed9f11f05df6"
         }
       }
     },
     "invariant.sync-never-overwrites-external-entries": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/sync-and-links.md": {
-          "content_hash": "3f0f774c639dcd23465aa47194aef2294e65594a963b11509f29f1e82b4fedd6"
+          "content_hash": "20a06750320fbf4871d924f7aaf9cc9023c870d337b81dbae3ffda4ac4657681"
         },
         "src/links_tests.blood": {
-          "content_hash": "a089e6563572bf3b75d19271277136fb5887979d5f2103a8d7fe0eba7b4a0e74"
+          "content_hash": "5a2791aadb9b352e2e93bab6297f59ac1c5204a0a392f4df3a5d94629d7d36dc"
         }
       }
     },

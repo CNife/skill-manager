@@ -735,3 +735,141 @@ test "encode_link and phase 2 outcomes" {
     assert replaced_out.contains("replaced,swap,acme/beta,alt/swap")
     assert replaced_out.contains("help[1]: skill-manager list")
 }
+
+test "encode_show reports scopes sources and skill metadata" {
+    let scopes: Vec<skill_manager.results.ShowScope> = [
+        skill_manager.results.ShowScope {
+            scope: "project",
+            decl_file: "/proj/.skill-manager.json",
+            declared: true,
+            repo: "acme/x",
+            path: "skills/read",
+            link: "linked",
+            link_path: "/proj/.agents/skills/read",
+            target: "/cache/acme/x/skills/read",
+        },
+        skill_manager.results.ShowScope {
+            scope: "global",
+            decl_file: "/home/.skill-manager.json",
+            declared: false,
+            link: "unlinked",
+            link_path: "/home/.agents/skills/read",
+        },
+    ]
+    let sources: Vec<skill_manager.results.ShowSource> = [
+        skill_manager.results.ShowSource {
+            repo: "acme/x",
+            cached: true,
+            cache_dir: "/cache/acme/x",
+            commit: "a1b2c3d4",
+            committed_at: "2026-01-01T00:00:00Z",
+            dirty: true,
+        },
+    ]
+    let files: Vec<str> = ["SKILL.md", "scripts/"]
+    let skill = skill_manager.results.ShowSkill {
+        dir: "/cache/acme/x/skills/read",
+        name: "read",
+        description: "Read documents",
+        internal: false,
+        files: files,
+    }
+    let res = skill_manager.results.ShowResult {
+        name: "read",
+        declared: true,
+        scopes: scopes,
+        sources: sources,
+        skill: .Some(skill),
+    }
+    let out: str = encode_show(res)
+    assert out.contains("name: read\n")
+    assert out.contains("declared: true\n")
+    assert out.contains("summary: ")
+    assert out.contains("scopes[2]{scope,decl_file,declared,repo,path,link,link_path,target}:")
+    assert out.contains("project,/proj/.skill-manager.json,true,acme/x,skills/read,linked,/proj/.agents/skills/read,/cache/acme/x/skills/read")
+    assert out.contains("global,/home/.skill-manager.json,false,\"\",\"\",unlinked,/home/.agents/skills/read,\"\"")
+    assert out.contains("sources[1]{repo,cached,cache_dir,commit,committed_at,dirty}:")
+    assert out.contains("acme/x,true,/cache/acme/x,a1b2c3d4,\"2026-01-01T00:00:00Z\",true")
+    assert out.contains("skill:\n  dir: /cache/acme/x/skills/read")
+    assert out.contains("  name: read\n  description: Read documents\n  internal: false")
+    assert out.contains("  files[2]: SKILL.md,scripts/")
+
+    let undeclared = skill_manager.results.ShowResult {
+        name: "ghost",
+        declared: false,
+        scopes: [
+            skill_manager.results.ShowScope {
+                scope: "project",
+                decl_file: "/proj/.skill-manager.json",
+                declared: false,
+                link: "unlinked",
+                link_path: "/proj/.agents/skills/ghost",
+            },
+        ],
+    }
+    let undeclared_out: str = encode_show(undeclared)
+    assert undeclared_out.contains("declared: false")
+    assert undeclared_out.contains("sources: 0 sources")
+    assert undeclared_out.contains("skill: not cached")
+    assert undeclared_out.contains("help[1]: skill-manager enable <owner/repo> <name>")
+}
+
+test "encode_link and encode_sync dry-run fields and changes" {
+    let dry_links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone { name: "a", action: "would_create", target: .Some("/t/a") },
+        skill_manager.results.LinkDone { name: "b", action: "would_update", target: .Some("/t/b") },
+        skill_manager.results.LinkDone { name: "c", action: "would_skip", target: .Some("/t/c"), reason: .Some("existing directory at /x") },
+        skill_manager.results.LinkDone { name: "d", action: "would_prune", target: .Some("/x/d") },
+        skill_manager.results.LinkDone { name: "e", action: "unchanged", target: .Some("/t/e") },
+    ]
+    let guard = skill_manager.results.WarningItem {
+        code: "prune_refused",
+        message: "refusing to prune 5 managed links while the declaration list is empty; pass --prune-all to confirm",
+    }
+    let link_res = skill_manager.results.LinkRunResult {
+        scope: "project",
+        links: dry_links,
+        warnings: [guard],
+        dry_run: true,
+    }
+    let link_out: str = encode_link(link_res)
+    assert link_out.contains("scope: project\ndry_run: true\n")
+    assert link_out.contains("5 links (would_create 1, would_update 1, would_skip 1, would_prune 1, unchanged 1)")
+    assert link_out.contains("a,would_create,/t/a")
+    assert link_out.contains("warnings[1]{code,message}:")
+    assert link_out.contains("prune_refused")
+
+    let updated = skill_manager.results.SourceEnsured {
+        repo: "acme/alpha",
+        commit: "new123",
+        action: "updated",
+        old_commit: .Some("old456"),
+        changes: "+1: audit",
+    }
+    let dry_source = skill_manager.results.SourceEnsured {
+        repo: "acme/beta",
+        commit: "remote1",
+        action: "would_update",
+        old_commit: .Some("local1"),
+    }
+    let dry_clone = skill_manager.results.SourceEnsured {
+        repo: "acme/gamma",
+        commit: "remote2",
+        action: "would_clone",
+    }
+    let sync_res = skill_manager.results.SyncResult {
+        scope: "project",
+        sources: [dry_source, dry_clone],
+        dry_run: true,
+    }
+    let sync_out: str = encode_sync(sync_res)
+    assert sync_out.contains("scope: project\ndry_run: true\n")
+    assert sync_out.contains("2 sources (would_update 1, would_clone 1)")
+    assert sync_out.contains("sources[2]{repo,commit,action,old_commit}:")
+    assert sync_out.contains("acme/beta,remote1,would_update,local1")
+
+    let update_res = skill_manager.results.SourceUpdateResult { updates: [updated] }
+    let update_out: str = encode_source_update(update_res)
+    assert update_out.contains("updates[1]{repo,commit,action,old_commit,changes}:")
+    assert update_out.contains("acme/alpha,new123,updated,old456,\"+1: audit\"")
+}

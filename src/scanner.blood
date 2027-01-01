@@ -146,6 +146,26 @@ priv fn metadata_internal_is_true(fm_lines: Vec<str>) -> bool {
     false
 }
 
+pub fn skill_metadata(skill_md_path: str) -> Option<(str, str, bool)> needs { std.sys.Fs } {
+    let text_opt: Option<str> = try {
+        let text = std.sys.Fs.read_text(skill_md_path)?
+        .Some(text)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    let .Some(text) = text_opt else {
+        return .None
+    }
+    let fm_opt = frontmatter_body(text)
+    let .Some(fm_lines) = fm_opt else {
+        return .None
+    }
+    let fields = top_level_string_fields(fm_lines)
+    let is_internal = metadata_internal_is_true(fm_lines)
+    .Some((fields.0.trim().clone(), fields.1.trim().clone(), is_internal))
+}
+
 pub fn qualify_skill_file(skill_md_path: str) -> Option<(str, str, bool)> needs { std.sys.Fs } {
     let text_opt: Option<str> = try {
         let text = std.sys.Fs.read_text(skill_md_path)?

@@ -240,3 +240,55 @@ test "ensure_link rejects targets without a skill directory or SKILL.md" {
         assert !path_exists(std.path.join(skills_dir, "empty"))
     }
 }
+
+test "preview_link reports actions without writing and read_link_target resolves symlinks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-preview-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cache_root = tmp.join("cache")?
+        let skills_dir = tmp.join("skills")?
+        let alpha_dir = std.path.join(cache_root, "owner/repo/skills/alpha")
+        let beta_dir = std.path.join(cache_root, "owner/repo/skills/beta")
+        let external_dir = tmp.join("external")?
+        create_skill_dir(alpha_dir.clone())?
+        create_skill_dir(beta_dir.clone())?
+        create_skill_dir(external_dir.clone())?
+        std.sys.Fs.make_dir_all(skills_dir.clone())?
+        let skill = skill_manager.config.SkillRef { name: "alpha", repo: "owner/repo", path: "skills/alpha" }
+        let link = std.path.join(skills_dir.clone(), "alpha")
+
+        let created = preview_link(skill.clone(), cache_root.clone(), skills_dir.clone())?
+        assert created.action == "would_create"
+        assert !is_symlink(link.clone())
+        assert read_link_target(link.clone()).is_none()
+
+        std.sys.Fs.symlink(beta_dir.clone(), link.clone())?
+        assert is_managed_link(link.clone(), cache_root.clone())
+        let updated = preview_link(skill.clone(), cache_root.clone(), skills_dir.clone())?
+        assert updated.action == "would_update"
+        assert (read_link_target(link.clone()) ?? "") == beta_dir.clone()
+
+        let (status_after_preview, _) = link_status(skill.clone(), cache_root.clone(), skills_dir.clone())
+        assert status_after_preview == "external"
+
+        std.sys.Fs.remove(link.clone())?
+        std.sys.Fs.symlink(alpha_dir.clone(), link.clone())?
+        let unchanged = preview_link(skill.clone(), cache_root.clone(), skills_dir.clone())?
+        assert unchanged.action == "unchanged"
+        assert (read_link_target(link.clone()) ?? "") == alpha_dir.clone()
+
+        std.sys.Fs.remove(link.clone())?
+        let ext_skill = skill_manager.config.SkillRef { name: "alpha", repo: "owner/repo", path: "skills/alpha" }
+        std.sys.Fs.symlink(external_dir.clone(), link.clone())?
+        let skipped = preview_link(ext_skill, cache_root.clone(), skills_dir.clone())?
+        assert skipped.action == "would_skip"
+        assert skipped.reason.contains("external symlink points to")
+        assert (read_link_target(link.clone()) ?? "") == external_dir.clone()
+
+        std.sys.Fs.remove(link.clone())?
+        create_skill_dir(link.clone())?
+        let real_dir = preview_link(skill, cache_root, skills_dir)?
+        assert real_dir.action == "would_skip"
+        assert real_dir.reason.contains("existing directory at")
+    }
+}

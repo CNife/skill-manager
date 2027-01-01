@@ -292,7 +292,7 @@ priv fn commands_test_find_skill(decls: skill_manager.config.SkillDeclarations, 
 }
 
 test "source lifecycle works offline" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-sources-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -435,7 +435,7 @@ test "source lifecycle works offline" {
 }
 
 test "enable resolves names validates atomically and reports cross-scope status" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-enable-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -728,7 +728,7 @@ test "enable resolves names validates atomically and reports cross-scope status"
 }
 
 test "list and home report empty and declared states" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-list-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -879,7 +879,7 @@ test "list and home report empty and declared states" {
 }
 
 test "sync clones pulls links prunes and protects links" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-sync-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -1067,7 +1067,7 @@ test "sync clones pulls links prunes and protects links" {
 }
 
 test "disable removes managed links and keeps external ones" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-disable-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -1216,7 +1216,7 @@ test "disable removes managed links and keeps external ones" {
 }
 
 test "doctor reports healthy state and each problem code" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-doctor-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -1428,7 +1428,7 @@ test "doctor reports healthy state and each problem code" {
 }
 
 test "board builds and commits enable disable and source swap batches" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-board-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -1741,7 +1741,7 @@ test "board builds and commits enable disable and source swap batches" {
 }
 
 test "invalid repo parameters are usage errors with exit code 2" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-repo-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -1813,7 +1813,7 @@ test "invalid repo parameters are usage errors with exit code 2" {
 }
 
 test "doctor cache problems report git diagnostics and require strict exit" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-doctorgit-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -1871,7 +1871,7 @@ test "doctor cache problems report git diagnostics and require strict exit" {
 }
 
 test "link reconciles offline reports missing cache and guards empty declarations" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-link-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -2059,7 +2059,7 @@ test "link reconciles offline reports missing cache and guards empty declaration
 }
 
 test "enable replace swaps declaration and retargets link while keeping cross-scope guard" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-replace-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -2177,7 +2177,7 @@ test "enable replace swaps declaration and retargets link while keeping cross-sc
 }
 
 test "source update isolates failures and reset discards dirty cache" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-reset-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -2287,7 +2287,7 @@ test "source update isolates failures and reset discards dirty cache" {
 }
 
 test "sync isolates source failures and skips prune" {
-    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test } {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
         let tmp = std.r#test.TempDir.with_prefix("sm-commands-syncfail-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let h = commands_test_harness(std.r#test.TempDir.path(tmp))
@@ -2398,5 +2398,645 @@ test "sync isolates source failures and skips prune" {
         } else {
             assert false
         }
+    }
+}
+
+test "path relocation hints point doctor and link at the new path" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-reloc-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write_skill(work_a.clone(), "skills/write", "write", "Write skill")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "write", repo: "acme/alpha", path: "skills/write" },
+        ])?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+
+        commands_test_write_skill(work_a.clone(), "skills/read-v2", "read", "Read skill v2")?
+        std.sys.Fs.remove(std.path.join(work_a.clone(), "skills/read/SKILL.md"))?
+        commands_test_commit(work_a.clone(), "move read", false)?
+
+        let relocated = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let read_link = commands_test_find_link(relocated.links.clone(), "read")
+        if read_link is .Some(l) {
+            assert l.action == "skipped"
+            if l.reason is .Some(reason) {
+                assert reason.contains("found at 'skills/read-v2'")
+                assert reason.contains("skill-manager enable --replace acme/alpha read")
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let diag = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            false,
+        )
+        let invalid = commands_test_find_problem(diag.problems.clone(), "declared_path_invalid")
+        if invalid is .Some(p) {
+            assert p.name is .Some("read")
+            assert p.message.contains("found at 'skills/read-v2'")
+            assert p.fix == "skill-manager enable --replace acme/alpha read"
+        } else {
+            assert false
+        }
+
+        let replaced = run_enable(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.global_decl.clone(),
+            h.project_decl.clone(),
+            .Some("acme/alpha"),
+            ["read"],
+            false,
+            true,
+            mut progress,
+        )?
+        let read_outcome = commands_test_find_enabled(replaced.outcomes.clone(), "read")
+        if read_outcome is .Some(o) {
+            assert o.action == "replaced"
+            assert o.path == "skills/read-v2"
+        } else {
+            assert false
+        }
+        assert skill_manager.links.link_points_to(
+            std.path.join(h.project_skills_dir.clone(), "read"),
+            std.path.join(h.cache_root.clone(), "acme/alpha/skills/read-v2"),
+        )
+
+        std.sys.Fs.remove(std.path.join(work_a.clone(), "skills/write/SKILL.md"))?
+        commands_test_commit(work_a.clone(), "remove write", false)?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let zero_diag = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            false,
+        )
+        let zero_invalid = commands_test_find_problem(zero_diag.problems.clone(), "declared_path_invalid")
+        if zero_invalid is .Some(p) {
+            assert p.name is .Some("write")
+            assert p.message.contains("not found elsewhere in acme/alpha")
+            assert p.fix.contains("skill-manager disable write")
+            assert p.fix.contains("--all")
+        } else {
+            assert false
+        }
+        let zero_link = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let write_link = commands_test_find_link(zero_link.links.clone(), "write")
+        if write_link is .Some(l) {
+            assert l.action == "skipped"
+            if l.reason is .Some(reason) {
+                assert reason.contains("not found elsewhere")
+                assert reason.contains("skill-manager disable write")
+                assert reason.contains("--all")
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        commands_test_write_skill(work_a.clone(), "skills/read-v3", "read", "Read skill v3")?
+        commands_test_commit(work_a.clone(), "second read candidate", false)?
+        let _ = run_source_update(.None, false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read-old" },
+        ])?
+        let multi_diag = run_doctor(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            false,
+        )
+        let multi_invalid = commands_test_find_problem(multi_diag.problems.clone(), "declared_path_invalid")
+        if multi_invalid is .Some(p) {
+            assert p.message.contains("matching paths: skills/read-v2, skills/read-v3")
+            assert p.fix.contains("enable --replace acme/alpha <path>")
+            assert p.fix.contains("skills/read-v2")
+            assert p.fix.contains("skills/read-v3")
+        } else {
+            assert false
+        }
+        let multi_link = run_link(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let multi_done = commands_test_find_link(multi_link.links.clone(), "read")
+        if multi_done is .Some(l) {
+            assert l.action == "skipped"
+            if l.reason is .Some(reason) {
+                assert reason.contains("matching paths: skills/read-v2, skills/read-v3")
+                assert reason.contains("explicit path")
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+    }
+}
+
+test "show reports declarations links cache and skill metadata" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-show-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_write(std.path.join(work_a.clone(), "skills/read/assets/guide.txt"), "guide\n")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+        ])?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+
+        let shown = run_show(
+            "read",
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )?
+        assert shown.name == "read"
+        assert shown.declared
+        assert shown.scopes.len() == 2
+        assert shown.scopes[0].scope == "project"
+        assert shown.scopes[0].declared
+        assert shown.scopes[0].repo == "acme/alpha"
+        assert shown.scopes[0].path == "skills/read"
+        assert shown.scopes[0].link == "linked"
+        let expected_target = skill_manager.paths.resolve_best_effort(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read"))
+        assert shown.scopes[0].target == expected_target
+        assert shown.scopes[1].scope == "global"
+        assert !shown.scopes[1].declared
+        assert shown.scopes[1].link == "unlinked"
+        assert shown.sources.len() == 1
+        assert shown.sources[0].repo == "acme/alpha"
+        assert shown.sources[0].cached
+        assert !shown.sources[0].commit.is_empty()
+        assert !shown.sources[0].committed_at.is_empty()
+        assert !shown.sources[0].dirty
+        if shown.skill is .Some(skill) {
+            assert skill.name == "read"
+            assert skill.description == "Read skill"
+            assert !skill.internal
+            assert skill.files.contains("SKILL.md")
+            assert skill.files.contains("assets/")
+        } else {
+            assert false
+        }
+
+        commands_test_write(std.path.join(h.cache_root.clone(), "acme/alpha/skills/read/SKILL.md"), "dirty\n")?
+        let dirty_shown = run_show(
+            "read",
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )?
+        assert dirty_shown.sources[0].dirty
+
+        let ext_dir = std.path.join(h.base.clone(), "ext-external")
+        commands_test_write_skill(ext_dir.clone(), ".", "external", "External skill")?
+        std.sys.Fs.make_dir_all(h.project_skills_dir.clone())?
+        let ext_link = std.path.join(h.project_skills_dir.clone(), "external")
+        std.sys.Fs.symlink(ext_dir.clone(), ext_link.clone())?
+        let ext_shown = run_show(
+            "external",
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )?
+        assert !ext_shown.declared
+        assert ext_shown.scopes[0].link == "linked"
+        assert ext_shown.scopes[0].target == skill_manager.paths.resolve_best_effort(ext_dir.clone())
+        if ext_shown.skill is .Some(skill) {
+            assert skill.name == "external"
+        } else {
+            assert false
+        }
+
+        commands_test_write_skill(work_a.clone(), "skills/audit", "audit", "Audit skill")?
+        commands_test_commit(work_a.clone(), "add audit", false)?
+        let _ = run_source_update(.None, false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let cached_shown = run_show(
+            "audit",
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_decl.clone(),
+            h.global_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+        )?
+        assert !cached_shown.declared
+        assert cached_shown.sources.len() == 1
+        assert cached_shown.sources[0].repo == "acme/alpha"
+        assert cached_shown.sources[0].cached
+        if cached_shown.skill is .Some(skill) {
+            assert skill.name == "audit"
+            assert skill.description == "Audit skill"
+        } else {
+            assert false
+        }
+
+        let missing_msg: str = try {
+            let _ = run_show(
+                "missing",
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_decl.clone(),
+                h.global_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert missing_msg.contains("not found")
+        let unsafe_msg: str = try {
+            let _ = run_show(
+                "..",
+                h.project_decl.clone(),
+                h.project_skills_dir.clone(),
+                h.global_decl.clone(),
+                h.global_skills_dir.clone(),
+                h.global_cfg_path.clone(),
+                h.cache_root.clone(),
+            )?
+            "unexpected"
+        } catch {
+            err => err.message.clone()
+        }
+        assert unsafe_msg.contains("single path component")
+    }
+}
+
+test "link dry-run previews actions without writing and warns on prune guard" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-linkdry-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let cache_skill = std.path.join(h.cache_root.clone(), "acme/alpha/skills/read")
+        let wrong_managed = std.path.join(h.cache_root.clone(), "acme/alpha/skills/other")
+        commands_test_write_skill(wrong_managed.clone(), ".", "other", "Other")?
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "ext", repo: "acme/alpha", path: "skills/read" },
+        ])?
+        std.sys.Fs.make_dir_all(h.project_skills_dir.clone())?
+        let read_link = std.path.join(h.project_skills_dir.clone(), "read")
+        std.sys.Fs.symlink(wrong_managed.clone(), read_link.clone())?
+        let ext_dir = std.path.join(h.base.clone(), "ext-dir")
+        commands_test_write_skill(ext_dir.clone(), ".", "ext", "Ext")?
+        let ext_link = std.path.join(h.project_skills_dir.clone(), "ext")
+        std.sys.Fs.symlink(ext_dir.clone(), ext_link.clone())?
+        let stale_link = std.path.join(h.project_skills_dir.clone(), "stale")
+        std.sys.Fs.symlink(cache_skill.clone(), stale_link.clone())?
+
+        let preview = run_link_dry_run(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert preview.dry_run
+        let read_done = commands_test_find_link(preview.links.clone(), "read")
+        if read_done is .Some(l) {
+            assert l.action == "would_update"
+        } else {
+            assert false
+        }
+        let ext_done = commands_test_find_link(preview.links.clone(), "ext")
+        if ext_done is .Some(l) {
+            assert l.action == "would_skip"
+            if l.reason is .Some(reason) {
+                assert reason.contains("external symlink points to")
+                assert reason.contains("skill-manager sync")
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+        let stale_done = commands_test_find_link(preview.links.clone(), "stale")
+        if stale_done is .Some(l) {
+            assert l.action == "would_prune"
+        } else {
+            assert false
+        }
+        assert skill_manager.links.is_symlink(read_link.clone())
+        assert skill_manager.links.link_points_to(read_link.clone(), wrong_managed.clone())
+        assert skill_manager.links.link_points_to(ext_link.clone(), ext_dir.clone())
+        assert skill_manager.links.is_symlink(stale_link.clone())
+
+        commands_test_save_decl(h.project_decl.clone(), [])?
+        std.sys.Fs.remove(stale_link.clone())?
+        let guard_links: Vec<str> = []
+        let guard_dir = h.project_skills_dir.clone()
+        let guard_target = cache_skill.clone()
+        for i in 1..6 {
+            let path = std.path.join(guard_dir, "s${i}")
+            std.sys.Fs.symlink(guard_target, path.clone())?
+            guard_links.push(path)
+        }
+        let guarded = run_link_dry_run(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let refused: bool = false
+        for w in guarded.warnings.clone() {
+            if w.code == "prune_refused" {
+                refused = true
+                assert w.message.contains("--prune-all")
+            }
+        }
+        assert refused
+        let prune_rows: bool = false
+        for l in guarded.links.clone() {
+            if l.action == "would_prune" {
+                prune_rows = true
+            }
+        }
+        assert !prune_rows
+        for path in guard_links.clone() {
+            assert skill_manager.links.is_symlink(path)
+        }
+        let allowed = run_link_dry_run(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            true,
+            mut progress,
+        )?
+        let pruned: u64 = 0
+        for l in allowed.links.clone() {
+            if l.action == "would_prune" {
+                pruned += 1
+            }
+        }
+        assert pruned == 6
+        for path in guard_links {
+            assert skill_manager.links.is_symlink(path)
+        }
+    }
+}
+
+test "sync dry-run previews remote commits and clone candidates without writes" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-syncdry-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        commands_test_write_skill(work_b.clone(), "skills/shared", "shared", "Shared beta")?
+        commands_test_commit(work_b.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+        ])?
+        let _ = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        let old_head = skill_manager.sources.current_head(h.cache_root.clone(), "acme/alpha") ?? ""
+        let config_before = std.sys.Fs.read_text(h.global_cfg_path.clone())?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read skill v2")?
+        commands_test_write_skill(work_a.clone(), "skills/audit", "audit", "Audit")?
+        commands_test_commit(work_a.clone(), "update", false)?
+        let new_head = commands_test_head(work_a.clone())?
+        let read_link = std.path.join(h.project_skills_dir.clone(), "read")
+
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+            skill_manager.config.SkillRef { name: "shared", repo: "acme/beta", path: "skills/shared" },
+        ])?
+        let preview = run_sync_dry_run(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert preview.dry_run
+        assert preview.sources.len() == 2
+        assert preview.sources[0].repo == "acme/alpha"
+        assert preview.sources[0].action == "would_update"
+        assert preview.sources[0].commit == new_head
+        assert (preview.sources[0].old_commit.clone() ?? "") == old_head.clone()
+        assert preview.sources[1].repo == "acme/beta"
+        assert preview.sources[1].action == "would_clone"
+        let beta_head = commands_test_head(work_b.clone())?
+        assert preview.sources[1].commit == beta_head
+        let read_done = commands_test_find_link(preview.links.clone(), "read")
+        if read_done is .Some(l) {
+            assert l.action == "unchanged"
+        } else {
+            assert false
+        }
+        assert !commands_test_is_dir(std.path.join(h.cache_root.clone(), "acme/beta"))
+        assert (skill_manager.sources.current_head(h.cache_root.clone(), "acme/alpha") ?? "") == old_head.clone()
+        assert std.sys.Fs.read_text(h.global_cfg_path.clone())? == config_before
+        assert skill_manager.links.link_points_to(read_link.clone(), std.path.join(h.cache_root.clone(), "acme/alpha/skills/read"))
+    }
+}
+
+test "multi-source update and sync keep alphabetical order and record commits" {
+    provide { skill_manager.commands.CommandsGitProcess, std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Env.Test, std.tasks.Tasks = std.tasks.Tasks.Deterministic } {
+        let tmp = std.r#test.TempDir.with_prefix("sm-commands-par-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let h = commands_test_harness(std.r#test.TempDir.path(tmp))
+        commands_test_setup_overlay(h.clone())?
+        let (work_a, _bare_a) = commands_test_init_remote(h.clone(), "acme", "alpha")?
+        let (work_b, _bare_b) = commands_test_init_remote(h.clone(), "acme", "beta")?
+        let (work_g, _bare_g) = commands_test_init_remote(h.clone(), "acme", "gamma")?
+        commands_test_write_skill(work_a.clone(), "skills/read", "read", "Read")?
+        commands_test_write_skill(work_b.clone(), "skills/beta-one", "beta-one", "Beta one")?
+        commands_test_write_skill(work_g.clone(), "skills/gamma-one", "gamma-one", "Gamma one")?
+        commands_test_commit(work_a.clone(), "init", true)?
+        commands_test_commit(work_b.clone(), "init", true)?
+        commands_test_commit(work_g.clone(), "init", true)?
+        let progress = skill_manager.render.Progress.new(false, false)
+        let _ = run_source_add("acme/gamma", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let _ = run_source_add("acme/beta", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        let _ = run_source_add("acme/alpha", h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+
+        commands_test_write_skill(work_a.clone(), "skills/audit", "audit", "Audit")?
+        commands_test_write_skill(work_b.clone(), "skills/beta-two", "beta-two", "Beta two")?
+        commands_test_write_skill(work_g.clone(), "skills/gamma-two", "gamma-two", "Gamma two")?
+        commands_test_commit(work_a.clone(), "add audit", false)?
+        commands_test_commit(work_b.clone(), "add beta-two", false)?
+        commands_test_commit(work_g.clone(), "add gamma-two", false)?
+        let updated = run_source_update(.None, false, h.global_cfg_path.clone(), h.cache_root.clone(), mut progress)?
+        assert updated.updates.len() == 3
+        assert updated.updates[0].repo == "acme/alpha"
+        assert updated.updates[1].repo == "acme/beta"
+        assert updated.updates[2].repo == "acme/gamma"
+        for row in updated.updates.clone() {
+            assert row.action == "updated"
+            assert row.changes.contains("+1:")
+        }
+        let cfg = skill_manager.config.load_global_config(h.global_cfg_path.clone())?
+        if cfg.sources.get_view("acme/alpha") is .Some(src) {
+            assert src.commit == commands_test_head(work_a.clone())?
+        } else {
+            assert false
+        }
+        if cfg.sources.get_view("acme/beta") is .Some(src) {
+            assert src.commit == commands_test_head(work_b.clone())?
+        } else {
+            assert false
+        }
+        if cfg.sources.get_view("acme/gamma") is .Some(src) {
+            assert src.commit == commands_test_head(work_g.clone())?
+        } else {
+            assert false
+        }
+
+        commands_test_write_skill(work_g.clone(), "skills/gamma-three", "gamma-three", "Gamma three")?
+        commands_test_commit(work_g.clone(), "add gamma-three", false)?
+        commands_test_save_decl(h.project_decl.clone(), [
+            skill_manager.config.SkillRef { name: "gamma-one", repo: "acme/gamma", path: "skills/gamma-one" },
+            skill_manager.config.SkillRef { name: "read", repo: "acme/alpha", path: "skills/read" },
+        ])?
+        let synced = run_sync(
+            h.project_decl.clone(),
+            h.project_skills_dir.clone(),
+            h.global_cfg_path.clone(),
+            h.cache_root.clone(),
+            "project",
+            h.base.clone(),
+            h.base.clone(),
+            false,
+            mut progress,
+        )?
+        assert synced.sources.len() == 2
+        assert synced.sources[0].repo == "acme/alpha"
+        assert synced.sources[1].repo == "acme/gamma"
+        assert synced.sources[0].action == "up_to_date"
+        assert synced.sources[1].action == "updated"
+        assert synced.sources[1].changes.contains("+1: gamma-three")
     }
 }

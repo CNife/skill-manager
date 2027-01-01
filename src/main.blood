@@ -35,6 +35,13 @@ priv fn global_noop_warning(sub: str) -> skill_manager.results.WarningItem {
     }
 }
 
+priv fn show_global_noop_warning() -> skill_manager.results.WarningItem {
+    skill_manager.results.WarningItem {
+        code: "global_noop",
+        message: "--global is not needed for 'show'; show always reports project and global scopes",
+    }
+}
+
 priv fn emit_error(err: skill_manager.results.AppError, tty_out: bool, color: bool) -> u8 needs { std.sys.Stdio } {
     if tty_out {
         skill_manager.render.write_stderr(skill_manager.render.format_error(err.message, color))
@@ -100,6 +107,7 @@ priv fn dispatch(
     std.sys.Process,
     std.sys.Stdio,
     std.sys.Clock,
+    std.tasks.Tasks,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
     terminal.TermWakeSys,
@@ -194,20 +202,34 @@ priv fn dispatch(
             skill_manager.render.write_stderr("Cancelled.\n")
             1u8
         }
-        skill_manager.cli_parse.ParsedCommand.Sync { global_scope, prune_all } => {
+        skill_manager.cli_parse.ParsedCommand.Sync { global_scope, prune_all, dry_run } => {
             let env = resolve_scope(global_scope)
             let progress = skill_manager.render.Progress.new(tty_out, color)
-            let res = skill_manager.commands.run_sync(
-                env.decl_path,
-                env.skills_dir,
-                env.global_cfg_path,
-                env.cache_root,
-                env.scope,
-                env.cwd,
-                env.home,
-                prune_all,
-                mut progress,
-            )?
+            let res: skill_manager.results.SyncResult = if dry_run {
+                skill_manager.commands.run_sync_dry_run(
+                    env.decl_path,
+                    env.skills_dir,
+                    env.global_cfg_path,
+                    env.cache_root,
+                    env.scope,
+                    env.cwd,
+                    env.home,
+                    prune_all,
+                    mut progress,
+                )?
+            } else {
+                skill_manager.commands.run_sync(
+                    env.decl_path,
+                    env.skills_dir,
+                    env.global_cfg_path,
+                    env.cache_root,
+                    env.scope,
+                    env.cwd,
+                    env.home,
+                    prune_all,
+                    mut progress,
+                )?
+            }
             let failed: bool = skill_manager.results.any_source_failed(res.sources.clone())
             if tty_out {
                 emit_warnings(res.warnings.clone(), color)
@@ -229,19 +251,32 @@ priv fn dispatch(
                 0u8
             }
         }
-        skill_manager.cli_parse.ParsedCommand.Link { global_scope, prune_all } => {
+        skill_manager.cli_parse.ParsedCommand.Link { global_scope, prune_all, dry_run } => {
             let env = resolve_scope(global_scope)
             let progress = skill_manager.render.Progress.new(tty_out, color)
-            let res = skill_manager.commands.run_link(
-                env.decl_path,
-                env.skills_dir,
-                env.cache_root,
-                env.scope,
-                env.cwd,
-                env.home,
-                prune_all,
-                mut progress,
-            )?
+            let res: skill_manager.results.LinkRunResult = if dry_run {
+                skill_manager.commands.run_link_dry_run(
+                    env.decl_path,
+                    env.skills_dir,
+                    env.cache_root,
+                    env.scope,
+                    env.cwd,
+                    env.home,
+                    prune_all,
+                    mut progress,
+                )?
+            } else {
+                skill_manager.commands.run_link(
+                    env.decl_path,
+                    env.skills_dir,
+                    env.cache_root,
+                    env.scope,
+                    env.cwd,
+                    env.home,
+                    prune_all,
+                    mut progress,
+                )?
+            }
             let missing: bool = !res.missing_repos.is_empty()
             if tty_out {
                 emit_warnings(res.warnings.clone(), color)
@@ -258,6 +293,30 @@ priv fn dispatch(
             } else {
                 0u8
             }
+        }
+        skill_manager.cli_parse.ParsedCommand.Show { name, global_flag } => {
+            let env = resolve_scope(false)
+            let res = skill_manager.commands.run_show(
+                name,
+                env.proj_decl_path,
+                env.proj_skills_dir,
+                env.global_decl_path,
+                env.global_skills_dir,
+                env.global_cfg_path,
+                env.cache_root,
+            )?
+            if global_flag {
+                res.warnings.push(show_global_noop_warning())
+            }
+            if tty_out {
+                emit_warnings(res.warnings, color)
+                skill_manager.render.write_stdout(
+                    skill_manager.render.format_show(res, env.cwd, env.home, color, width)
+                )
+            } else {
+                emit_line(skill_manager.toon.encode_show(res))
+            }
+            0u8
         }
         skill_manager.cli_parse.ParsedCommand.List { global_scope, fields, full, filter } => {
             let env = resolve_scope(global_scope)
@@ -491,6 +550,7 @@ priv fn run_main() -> u8 needs {
     std.sys.Process,
     std.sys.Stdio,
     std.sys.Clock,
+    std.tasks.Tasks,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
     terminal.TermWakeSys,
@@ -521,6 +581,7 @@ priv fn run_main() -> u8 needs {
 pub fn main() -> u8 {
     provide {
         std.sys.Host,
+        std.tasks.PoolTasks,
         terminal.HostSys,
         terminal.TermWakeCtlSys,
         terminal.TermWakeSys,
