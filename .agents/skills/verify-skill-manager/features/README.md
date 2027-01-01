@@ -43,8 +43,8 @@
 
 ## 功能
 
-- [Source management](./source-management.md) 覆盖 `source add|list|available-skills|update|remove`、稀疏切片与整仓物化、部分失败隔离与显式 `--reset`、TOON 与 Human 输出，以及 `--mode github` 真实远端克隆。
-- [Sync and links](./sync-and-links.md) 覆盖声明驱动 `sync`（含脏缓存部分失败跳过 prune）、纯离线 `link` 与缺失缓存告警、空声明 `>=5` 误 prune 保护与 `--prune-all`、链接创建与幂等、外部链接与本地目录保护、`--mode github` 真实远端冒烟，以及 `list` 的 TOON / Human 双轨输出。
+- [Source management](./source-management.md) 覆盖 `source add|list|available-skills|update|remove`、稀疏切片与整仓物化、多源有界并行更新与字母序汇总、技能级 `changes` 摘要、部分失败隔离与显式 `--reset`、TOON 与 Human 输出，以及 `--mode github` 真实远端克隆。
+- [Sync and links](./sync-and-links.md) 覆盖声明驱动 `sync`（含脏缓存部分失败跳过 prune、技能级 `changes` 摘要）、纯离线 `link` 与缺失缓存告警、上游改路径重定位提醒、`link`/`sync` 的 `--dry-run` 零写入预览、空声明 `>=5` 误 prune 保护与 `--prune-all`、链接创建与幂等、外部链接与本地目录保护、`--mode github` 真实远端冒烟，以及 `list` 的 TOON / Human 双轨输出。
 - [Enable and disable](./enable-and-disable.md) 覆盖批量原子 `enable`、`--replace` 一步换源、单源与跨缓存按名解析、歧义拒绝、宽松 `disable` 与 `--keep-link`、`--all` 发现，以及无参调用在非 TTY 与 TTY 下以 `usage_error` 拒绝并给出批处理与 Skill Board 引导。
 - [Skill board](./skill-board.md) 覆盖裸 `skill-manager` 的 AXI Home View（非 TTY）、未知旗标与 `--json` 拒绝、`-v`/`-V`/`--version` fast path、TTY Skill Board 的过滤/勾选/换源/取消，以及空缓存保护。
-- [Dual scope and doctor](./dual-scope-and-doctor.md) 覆盖 `--global` 全局作用域（含 `link --global`）、跨作用域 `⊕` 重叠与 `⚠` 冲突拒绝，以及 `doctor` 全景一致性诊断与缓存 `--reset` 修复建议。
+- [Dual scope and doctor](./dual-scope-and-doctor.md) 覆盖 `--global` 全局作用域（含 `link --global`）、跨作用域 `⊕` 重叠与 `⚠` 冲突拒绝、`show <name>` 双作用域全景详情，以及 `doctor` 全景一致性诊断、上游改路径重定位修复建议与缓存 `--reset` 修复建议。

@@ -88,6 +88,18 @@ pub fn link_points_to(link: str, target: str) -> bool needs { std.sys.Fs } {
     link_resolved_points_to(link, skill_manager.paths.resolve_best_effort(target))
 }
 
+pub fn read_link_target(link: str) -> Option<str> needs { std.sys.Fs } {
+    if !is_symlink(link) {
+        return .None
+    }
+    let resolved: Option<str> = try {
+        .Some(resolve_link_target(link)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    resolved
+}
+
 priv fn link_target_display(link: str) -> str needs { std.sys.Fs } {
     let resolved: Option<str> = try {
         .Some(resolve_link_target(link.clone())?)
@@ -197,6 +209,49 @@ pub fn ensure_link(skill: skill_manager.config.SkillRef, cache_root: str, skills
         std.sys.IoError { path: p, .. } => fail LinkError { message: "failed to create link $p" }
     }
     LinkResult { name: skill.name.clone(), action: "created", target }
+}
+
+pub fn preview_link(skill: skill_manager.config.SkillRef, cache_root: str, skills_dir: str) -> LinkResult needs { std.sys.Fs } fails { LinkError } {
+    if !skill_manager.config.is_safe_single_name(skill.name) {
+        fail LinkError { message: "skill name '${skill.name}' is not a safe single link component" }
+    }
+    let repo_root = skill_manager.paths.resolve_best_effort(std.path.join(cache_root, skill.repo))
+    let target = skill_manager.paths.resolve_best_effort(std.path.join(repo_root, skill.path))
+    if !skill_manager.paths.is_relative_to(target, repo_root) {
+        fail LinkError { message: "skill '${skill.name}' path '${skill.path}' escapes repo ${skill.repo}" }
+    }
+    if !path_is_dir(target) {
+        fail LinkError { message: "skill '${skill.name}' path '${skill.path}' not found in ${skill.repo}" }
+    }
+    if !path_is_file(std.path.join(target, "SKILL.md")) {
+        fail LinkError { message: "skill '${skill.name}': no SKILL.md at $target" }
+    }
+    let link = std.path.join(skills_dir, skill.name)
+    if is_symlink(link) {
+        if link_resolved_points_to(link, target) {
+            return LinkResult { name: skill.name.clone(), action: "unchanged", target: target.clone() }
+        }
+        if is_managed_link(link, cache_root) {
+            return LinkResult { name: skill.name.clone(), action: "would_update", target: target.clone() }
+        }
+        let actual = link_target_display(link.clone())
+        return LinkResult {
+            name: skill.name.clone(),
+            action: "would_skip",
+            target: target.clone(),
+            reason: "external symlink points to $actual",
+        }
+    }
+    if path_exists(link) {
+        let kind: str = if path_is_dir(link.clone()) { "directory" } else { "file" }
+        return LinkResult {
+            name: skill.name.clone(),
+            action: "would_skip",
+            target: target.clone(),
+            reason: "existing $kind at $link",
+        }
+    }
+    LinkResult { name: skill.name.clone(), action: "would_create", target }
 }
 
 pub fn find_stale_managed_links(declared_names: Set<str>, cache_root: str, skills_dir: str) -> Vec<str> needs { std.sys.Fs } {

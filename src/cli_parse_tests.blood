@@ -548,3 +548,45 @@ test "phase 2 flags parse on their commands" {
     let update_unknown = parse_error(["source", "update", "--prune-all"])
     assert update_unknown.code == "usage_error"
 }
+
+test "show and dry-run flags parse" {
+    let show_ok = match parse_ok(["show", "read"]) {
+        .Show { name, global_flag } => name == "read" && !global_flag,
+        _ => false,
+    }
+    assert show_ok
+    let show_global = match parse_ok(["--global", "show", "read"]) {
+        .Show { name, global_flag } => name == "read" && global_flag,
+        _ => false,
+    }
+    assert show_global
+    let missing = assert_usage_error(["show"], "`show` requires <name>")
+    assert missing.message == "`show` requires <name>"
+    let extra = assert_usage_error(["show", "read", "write"], "unexpected argument `write` for `show`")
+    assert extra.message == "unexpected argument `write` for `show`"
+    let show_help = help_for(["show", "--help"])
+    assert show_help.contains("Usage: skill-manager show <name>")
+    assert show_help.contains("--global")
+    assert show_help.contains("Examples:")
+    let link_dry = match parse_ok(["link", "--dry-run", "--global"]) {
+        .Link { global_scope, prune_all, dry_run } => global_scope && !prune_all && dry_run,
+        _ => false,
+    }
+    assert link_dry
+    let sync_dry = match parse_ok(["sync", "--dry-run"]) {
+        .Sync { global_scope, prune_all, dry_run } => !global_scope && !prune_all && dry_run,
+        _ => false,
+    }
+    assert sync_dry
+    let bad_list = assert_usage_error(["list", "--dry-run"], "unknown flag --dry-run for `list`")
+    assert bad_list.message == "unknown flag --dry-run for `list`"
+    let bad_show = assert_usage_error(["show", "read", "--dry-run"], "unknown flag --dry-run for `show`")
+    assert bad_show.message == "unknown flag --dry-run for `show`"
+    let link_help = help_for(["link", "--help"])
+    assert link_help.contains("--dry-run")
+    let sync_help = help_for(["sync", "--help"])
+    assert sync_help.contains("--dry-run")
+    let root_help = help_for(["--help"])
+    assert root_help.contains("show <name>")
+    assert root_help.contains("--dry-run")
+}

@@ -14,6 +14,9 @@ Project Links live under `./.agents/skills/`; user-global Links under `~/.agents
 - **Inspect source and link status** — `skill-manager list` (`linked` / `external` / `broken` / `unlinked`)
 - **Unified Skill Board** — bare `skill-manager` in a TTY opens one screen for enabling, disabling, and same-name source switching; `--global` targets the global scope
 - **Batch enable / disable** — non-interactive `enable <repo> <name>...` / `disable <name>...`, atomic enable and lenient disable
+- **Skill detail & previews** — `show <name>` panorama across project/global scopes, cache, links, and `SKILL.md`; `link --dry-run` / `sync --dry-run` zero-write previews
+- **Parallel sources & change summaries** — multi-source `source update` / `sync` run bounded parallel git work and report added/modified/removed skill names per updated source
+- **Upstream path relocation hints** — `doctor`, `link`, and `sync` point moved skills at their new cached path with an executable `enable --replace` command
 - **Manage source cache** — `skill-manager source list|add|remove|update|available-skills`
 - **Global skills** — `--global` applies to the bare command and to `sync` / `list` / `enable` / `disable` / `doctor` (`~/.skill-manager.json`, `~/.agents/skills/`); `source` subcommands are always shared and accept `--global` as a no-op warning
 - **Filtering and JSON-free diagnostics** — `list` and `source available-skills` accept `--filter <substr>`; `doctor` grades findings as `error` / `info` and `--strict` turns any `error` into exit `1`
@@ -99,6 +102,9 @@ Create `./.skill-manager.json` in your project:
 skill-manager                          # TTY: Skill Board; non-TTY: Home View
 skill-manager --global                 # the same, for the global scope
 skill-manager sync                     # clone/update sources, reconcile managed links
+skill-manager sync --dry-run           # preview remote HEAD movement and local link plan without writes
+skill-manager link --dry-run           # preview link actions without writes
+skill-manager show <name>              # declarations, links, cache state, SKILL.md metadata
 skill-manager link                     # reconcile managed links offline (zero network)
 skill-manager list                     # show sources and skill status
 skill-manager list --fields name,link,repo,path,target,enabled_globally,global_conflict
@@ -123,14 +129,17 @@ skill-manager source available-skills --filter tdd
 - **Non-TTY** (pipes, redirects, CI): prints the AXI Home View as TOON — `bin`, `description`, `scope`, `summary`, `skills`, optional `warnings`, and `help`. Supports `--fields` and `--full`; `--global` shows the global scope.
 - With no cached sources, the TTY board exits `1` with an error naming `source add` / `enable`; the non-TTY Home View still exits `0` with a zero state.
 
-### `sync [--global] [--prune-all]`
+### `sync [--global] [--prune-all] [--dry-run]`
 
 Ensures every Source referenced by the active scope's declaration is cloned or updated, records HEAD in the global config, creates or updates managed Links, and prunes undeclared managed Links. External symlinks and real directories or files are left untouched; `links` rows with `action: skipped` include a `reason` naming the existing entry or external symlink target and the next command to run. Idempotent.
 
+- **Parallel updates**: multiple declared sources are pulled/cloned with bounded concurrency (4 workers) while workers avoid writing `global_cfg`; the main thread aggregates rows in alphabetical `repo` order and writes `config.json` once.
+- **Skill change summaries**: an `updated` source carries `changes` computed locally from `git diff --name-status <old>..<new>` aggregated by skill directory (`+N: ...; ~N: ...; -N: ...`, with `+N more` beyond 3 names per group); non-skill file noise reports `no skill changes`. TTY appends the summary to the updated row.
+- **Dry-run**: `sync --dry-run` uses read-only `git ls-remote <url> HEAD` to compare each declared source against the local cache HEAD (`would_update`, `would_clone`, `up_to_date`, `failed`), then previews link actions (`would_create`, `would_update`, `would_skip`, `would_prune`, `unchanged`) without cloning, pulling, writing `config.json`, or touching symlinks.
 - **Partial failures**: a failing pull/clone records a source row with `action: failed`, `error`, and a `recovery` command, continues with the remaining sources, still reconciles links for successful sources, skips link pruning, prints the failure count with recovery commands, and exits `1`.
 - **Empty-declaration guard**: when the declaration list is empty and at least 5 stale managed links would be pruned, `sync` refuses with `prune_refused` (exit `1`) and tells you to pass `--prune-all` to confirm.
 
-### `link [--global] [--prune-all]`
+### `link [--global] [--prune-all] [--dry-run]`
 
 Pure-offline link reconciliation for the active scope. It shares the same `reconcile_links` core as `sync` (`sync = update declared sources + link`), but never runs `git clone`, `git fetch`, `git pull`, or any network subprocess.
 
@@ -138,6 +147,12 @@ Pure-offline link reconciliation for the active scope. It shares the same `recon
 - Missing cached sources are reported per repo in `warnings` (`source_not_cached`, per-repo `source add` / scope-aware `sync` hint), cached skills are still linked, link pruning is skipped to avoid deleting links of missing sources, and the command exits `1`.
 - Output is the `links` track shared with `sync` (no `sources` block): TOON has `scope`, `summary`, `links`, optional `warnings`, and `help`; TTY streams the same link outcome rows and prints `Nothing to link.` for the zero state.
 - The same empty-declaration guard applies; pass `--prune-all` to prune 5 or more managed links with zero declarations.
+- `link --dry-run` is strictly offline and zero-write: it previews `would_create`, `would_update`, `would_skip` (with `reason`), `would_prune`, and `unchanged` rows and reports the empty-declaration prune guard as a `prune_refused` warning instead of pruning.
+- When a declared skill path disappears from a cached repo, `link` and `sync` emit a `skipped` row whose `reason` names the unique new path and the executable `skill-manager [--global] enable --replace <repo> <name>` command, or lists multiple candidate paths without guessing; zero candidates point at `disable <name>` or `--all`.
+
+### `show <name>`
+
+Panoramic detail for one skill across the current project (when present) and the global scope; `--global` is accepted as a harmless no-op with a short warning. Returns `declared`, per-scope declaration rows (`scope`, `decl_file`, `declared`, `repo`, `path`, `link`, `link_path`, `target` where `target` is the actual `readlink` destination), cached source rows (`repo`, `cached`, `cache_dir`, `commit`, `committed_at`, `dirty`), and the skill block (`dir`, frontmatter `name`/`description`/`internal`, and top-level `files` with directories suffixed `/`). Skills not declared but present on disk or in a cached source are reported with `declared: false`. TTY renders `Scopes`, `Sources`, `Skill`, and `Files` tables.
 
 ### `list [--global] [--fields a,b] [--full] [--filter <substr>]`
 
@@ -162,7 +177,7 @@ Non-interactive batch disable; there is no interactive prompt. Removes declarati
 
 Read-only diagnostic report over project and global declarations, global config, cache, links, and cross-scope conflicts. Every problem carries a `severity`: `error` or `info`. Undeclared symlinks pointing outside the source cache are `unmanaged_link` (`info`, no action suggested) while undeclared residue links pointing into the cache remain `orphan_link` (`error`, fixed by `skill-manager [--global] sync`); `orphan_source_registered` is also `info` because other projects may still reference the source. The report exits `0` by default; `--strict` exits `1` when any `error`-severity problem is present. `--global` checks only the global declaration, config, and cache — it never reads `./.skill-manager.json` or `./.agents/skills/`. `--full` disables 500-character truncation on problem messages and is suggested by a `help` entry when truncated.
 
-`cache_dirty` suggests `skill-manager source update --reset <repo>` (alongside the cache path to inspect), and `cache_detached_head` suggests the same reset command or a re-clone.
+`cache_dirty` suggests `skill-manager source update --reset <repo>` (alongside the cache path to inspect), and `cache_detached_head` suggests the same reset command or a re-clone. `declared_path_invalid` scans the same repo cache: a unique same-name new path adds `found at '<path>'` and fixes with `skill-manager [--global] enable --replace <repo> <name>`; multiple candidates list matching paths and suggest an explicit path replace; zero candidates suggest `disable <name>` or `--all`.
 
 ### `source`
 
@@ -179,7 +194,7 @@ skill-manager source available-skills [owner/repo] [--all] [--fields name,repo,p
 - `source list` is read-only: registered repos, recorded commits, cache status (`cached` / `missing`), and optional `url`. Default fields: `repo,commit,cached`.
 - `source add` clones and registers a source; adding an existing source is an idempotent no-op reporting `already_exists`. Its `--help` documents the `owner/repo` format, sparse cache layout, root `SKILL.md` (`path: .`) rule, and symlink semantics.
 - `source remove` deletes the cache and registration; it does not edit declarations, and warns when project or global declarations still reference the source.
-- `source update [--reset] [owner/repo]` updates one source or all registered sources and re-derives the sparse slice. A failing pull/clone records `action: failed` with `error` and a `recovery` command, continues with the remaining sources, outputs the failure count with recovery commands, and exits `1`. `--reset` first lists the dirty modifications and untracked files to be discarded (`discarded` rows in TOON, streamed entries in TTY), then runs `git fetch && git reset --hard FETCH_HEAD && git clean -fd`, reattaches a detached HEAD to the remote default branch, and recomputes sparse materialization; `doctor` points `cache_dirty` and `cache_detached_head` fixes at `skill-manager source update --reset <repo>`.
+- `source update [--reset] [owner/repo]` updates one source or all registered sources and re-derives the sparse slice. Multiple sources run with bounded concurrency (4 workers) and are aggregated in alphabetical `repo` order with one `config.json` write. Updated sources include an optional `changes` summary of added/modified/removed skill directories. A failing pull/clone records `action: failed` with `error` and a `recovery` command, continues with the remaining sources, outputs the failure count with recovery commands, and exits `1`. `--reset` first lists the dirty modifications and untracked files to be discarded (`discarded` rows in TOON, streamed entries in TTY), then runs `git fetch && git reset --hard FETCH_HEAD && git clean -fd`, reattaches a detached HEAD to the remote default branch, and recomputes sparse materialization; `doctor` points `cache_dirty` and `cache_detached_head` fixes at `skill-manager source update --reset <repo>`.
 - `source available-skills` scans cached checkouts; default fields `name,repo,path`, optional `description`; `--all` includes hidden and internal skills; `--filter <substr>` matches `name`, `repo`, or `path` case-insensitively. Truncated-description and `--all` help suggestions preserve the original `--all` / `--filter` invocation.
 
 ### Version
@@ -266,6 +281,7 @@ Rounded, column-aligned tables with colored status words, CJK-aware wrapping, an
 Stdout receives one TOON document (Token-Oriented Object Notation) with no color and no progress lines; progress and diagnostics stay on stderr.
 
 - **Minimal default fields**: `list` / Home View default to `name,link,repo,path`; `source list` to `repo,commit,cached`; `source available-skills` to `name,repo,path`. Use `--fields a,b` to expand (`target`, `enabled_globally`, `global_conflict`, `url`, `description`).
+- **New Phase 3 shapes**: `show` emits `name`, `declared`, `summary`, `scopes[]`, `sources[]`, optional `skill`, optional `warnings`, and `help`; `link --dry-run` / `sync --dry-run` add `dry_run: true` and preview action words; `sources[]`/`updates[]` rows add `changes` only when changes are present.
 - **Precomputed `summary`**: every list/report includes counts so callers do not recount rows.
 - **Content truncation**: long warnings, doctor messages, and skill descriptions truncate at 500 characters with `... (truncated, N chars total)`. Pass `--full` to disable truncation; the emitted `help` suggests the exact `--full` command when truncation occurs.
 - **Definitive empty states**: zero declarations, sources, or available skills return an explicit zero state plus next-step `help`, with exit code `0`.

@@ -6,7 +6,7 @@ import ael.ref as ref
 
 main = ael.Component("main") {
     title = "Entrypoint & Command Dispatcher"
-    statement = "Blood main entry: version fast path, TTY/TOON track selection, scope resolution, command dispatch (sync, link, list, enable, disable, doctor, source), Skill Board launch, source --global warning emission, doctor --strict exit gating, failed-source and missing-cache exit 1 gating, and structured error emission."
+    statement = "Blood main entry: version fast path, TTY/TOON track selection, scope resolution, command dispatch (sync, link, list, show, enable, disable, doctor, source), dry-run wiring for sync/link, Skill Board launch, source/show --global no-op warning emission, doctor --strict exit gating, failed-source and missing-cache exit 1 gating, and structured error emission with a provided bounded task pool."
     uses = [
         ael.Use(ref.component("cli_parse")) { purpose = "Parse argv, help requests, and the version fast path" }
         ael.Use(ref.component("commands")) { purpose = "Run sync, list, enable, disable, doctor, source, and Home View use cases" }
@@ -25,7 +25,7 @@ main = ael.Component("main") {
 
 cli_parse = ael.Component("cli_parse") {
     title = "CLI Argument Parser & Help"
-    statement = "Strict argv parser for root, sync, link, list, doctor, enable, disable, and source subcommands with per-command help, flag whitelists (--fields, --filter, --strict, --prune-all, --replace, --keep-link, --reset), --fields validation, illegal-flag validation before help, and --version fast-path detection."
+    statement = "Strict argv parser for root, sync, link, list, show, doctor, enable, disable, and source subcommands with per-command help, flag whitelists (--fields, --filter, --strict, --prune-all, --replace, --keep-link, --reset, --dry-run), --fields validation, illegal-flag validation before help, and --version fast-path detection."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Return structured usage errors with exit code 2" }
     ]
@@ -43,7 +43,7 @@ cli_parse = ael.Component("cli_parse") {
 
 commands = ael.Component("commands") {
     title = "Application Command Use Cases"
-    statement = "Orchestrates offline link reconciliation shared with sync, partial-failure source updates with explicit --reset, list (with --filter), enable (with selective --all hints and --replace), disable (with --keep-link), doctor (severity-graded problems, --global scope, --strict), source management, Home View, and Skill Board build/commit across config, sources, scanner, links, board, paths, and render progress seams."
+    statement = "Orchestrates offline link reconciliation shared with sync, bounded-parallel multi-source updates with single config persistence, skill-level change summaries, upstream path relocation hints for doctor and links, dry-run link/sync previews, show across project/global scopes with cache and SKILL.md metadata, partial-failure source updates with explicit --reset, list (with --filter), enable (with selective --all hints and --replace), disable (with --keep-link), doctor (severity-graded problems, --global scope, --strict), source management, Home View, and Skill Board build/commit across config, sources, scanner, links, board, paths, and render progress seams."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Read and atomically persist declarations and global config" }
         ael.Use(ref.component("paths")) { purpose = "Resolve scope directories and display paths" }
@@ -99,7 +99,7 @@ paths = ael.Component("paths") {
 
 sources = ael.Component("sources") {
     title = "Git Source Cache"
-    statement = "Clones, pulls, detects dirty/untracked changes, hard-resets sources to upstream (reattaching detached HEAD), manages sparse blobless git source caches in the XDG cache directory, and records HEAD commits in global config."
+    statement = "Clones, pulls, detects dirty/untracked changes, hard-resets sources to upstream (reattaching detached HEAD), manages sparse blobless git source caches in the XDG cache directory, exposes pure per-repo helpers for bounded parallel callers, queries remote HEAD via read-only git ls-remote, summarizes skill-level commit changes from local git diff, and records HEAD commits in global config."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Read and persist source commit records" }
         ael.Use(ref.component("paths")) { purpose = "Resolve the source cache root" }
@@ -140,7 +140,7 @@ scanner = ael.Component("scanner") {
 
 links = ael.Component("links") {
     title = "Skill Symlink Manager"
-    statement = "Creates, retargets, inspects, and prunes managed .agents/skills/<name> symlinks pointing into the source cache while preserving external symlinks and real entries and reporting skip reasons (existing directory or external symlink target)."
+    statement = "Creates, retargets, inspects, and prunes managed .agents/skills/<name> symlinks pointing into the source cache while preserving external symlinks and real entries, reporting skip reasons (existing directory or external symlink target), reading actual link targets, and computing write-free link previews for dry-run commands."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Inspect declared skill names and target source paths" }
         ael.Use(ref.component("paths")) { purpose = "Join skills roots and symlink targets" }
@@ -199,7 +199,7 @@ results = ael.Component("results") {
 
 toon = ael.Component("toon") {
     title = "TOON Encoder for Non-TTY Output"
-    statement = "Encodes structured results and errors as Token-Oriented Object Notation with minimal default fields, precomputed summaries (including accurate cached-source counts), content truncation with scope-aware and invocation-preserving help, doctor severity columns, source warnings, skipped-link reasons, offline link run documents, failed-source recovery help, reset discarded lists, definitive zero states, and executable help suggestions."
+    statement = "Encodes structured results and errors as Token-Oriented Object Notation with minimal default fields, precomputed summaries (including accurate cached-source counts), content truncation with scope-aware and invocation-preserving help, doctor severity columns, source warnings, skipped-link reasons, offline link run documents, dry-run link/sync documents with preview actions, optional source changes, show documents with scopes/sources/skill metadata, failed-source recovery help, reset discarded lists, definitive zero states, and executable help suggestions."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Encode typed command results and application errors" }
     ]
@@ -222,7 +222,7 @@ style = ael.Component("style") {
 
 render = ael.Component("render") {
     title = "TTY Human Renderer"
-    statement = "Renders structured results into TTY human output: sectioned rounded tables, colored status words, CJK-aware wrapping, progress lines, NO_COLOR handling, skipped-link reasons in link outcomes, offline link zero state, failed-source recovery summaries, replaced enable outcomes, and doctor grouping with severity columns."
+    statement = "Renders structured results into TTY human output: sectioned rounded tables, colored status words, CJK-aware wrapping, progress lines, NO_COLOR handling, skipped-link reasons in link outcomes, dry-run preview action words, skill change summaries on updated source rows, show sections for scopes/sources/skill files, offline link zero state, failed-source recovery summaries, replaced enable outcomes, and doctor grouping with severity columns."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Format typed command result DTOs for stdout" }
         ael.Use(ref.component("paths")) { purpose = "Abbreviate display paths relative to cwd or home" }
@@ -484,6 +484,19 @@ dec_skill_board = ael.Decision("skill-board") {
         "enable-disable-pickers": "Duplicates selection UI across three entry points and breaks the no-prompt AXI contract for enable/disable."
     }
     governs = [ref.component("board"), ref.component("board_ui"), ref.component("main"), ref.component("commands"), ref.component("cli_parse")]
+}
+
+dec_phase3_observability = ael.Decision("agent-ux-observability") {
+    title = "Actionable relocation hints, bounded parallel source updates, change summaries, show, and dry-run previews"
+    statement = "doctor declared_path_invalid and link/sync missing-target outcomes scan the same repo cache and report the unique relocated path with the executable enable --replace command, or list multiple candidates without guessing; multi-source source update and sync run per-repo git work through a bounded task pool and persist global config once in alphabetical repo order; updated sources carry skill-level added/modified/removed summaries computed from local git diff; show <name> renders both scopes, actual readlink targets, cache HEAD/commit time/dirty state, SKILL.md frontmatter, and top-level entries with declared:false for undeclared disk or cache matches; link and sync accept --dry-run to preview actions with zero writes and sync dry-run uses read-only git ls-remote."
+    rationale = "Agents and users need one-step answers for moved skills, parallel updates that stay deterministic, visibility into what changed per source, a single detail command instead of five inspection commands, and a safe preview path for link and sync without mutating config, cache, or symlinks."
+    rejected_alternatives = {
+        "auto-rewrite-declarations": "Silently editing declarations hides upstream path moves and can point at the wrong same-name skill when multiple candidates exist."
+        "shared-config-writes-in-workers": "Concurrent workers mutating global config race with each other and break deterministic output; main-thread aggregation keeps alphabetically ordered, single-write persistence."
+        "show-with-scope-flag": "A --global-only show hides the cross-scope picture agents need to debug conflicts; --global remains a no-op warning."
+        "network-dry-run-fetch": "Fetching during sync --dry-run mutates the local cache; read-only ls-remote previews remote movement without writes."
+    }
+    governs = [ref.component("cli_parse"), ref.component("commands"), ref.component("sources"), ref.component("links"), ref.component("results"), ref.component("toon"), ref.component("render"), ref.component("main")]
 }
 
 # ── Invariants & Constraints ──────────────────────────────────────────────────

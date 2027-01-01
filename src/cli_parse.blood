@@ -4,8 +4,8 @@ pub enum ParsedCommand {
     Version
     Help { text: str }
     Root { global_scope: bool, include_all: bool, fields: Option<Vec<str>>, full: bool }
-    Link { global_scope: bool, prune_all: bool }
-    Sync { global_scope: bool, prune_all: bool }
+    Link { global_scope: bool, prune_all: bool, dry_run: bool }
+    Sync { global_scope: bool, prune_all: bool, dry_run: bool }
     List { global_scope: bool, fields: Option<Vec<str>>, full: bool, filter: Option<str> }
     Doctor { global_scope: bool, full: bool, strict: bool }
     Enable { global_scope: bool, include_all: bool, repo: Option<str>, names: Vec<str>, replace: bool }
@@ -15,6 +15,7 @@ pub enum ParsedCommand {
     SourceRemove { repo: str, global_flag: bool }
     SourceUpdate { repo: Option<str>, global_flag: bool, reset: bool }
     SourceAvailableSkills { repo: Option<str>, include_all: bool, fields: Option<Vec<str>>, full: bool, global_flag: bool, filter: Option<str> }
+    Show { name: str, global_flag: bool }
 }
 
 priv struct ParsedOptions {
@@ -29,6 +30,7 @@ priv struct ParsedOptions {
     replace: bool
     keep_link: bool
     reset: bool
+    dry_run: bool
 }
 
 pub fn is_version_fast_path(argv: Vec<str>) -> bool {
@@ -65,7 +67,7 @@ priv fn all_not_supported(cmd: str) -> skill_manager.results.AppError {
 priv fn unknown_command(cmd: str) -> skill_manager.results.AppError {
     let message = "unknown command `$cmd`"
     let help: Vec<str> = []
-    help.push("Valid commands: sync, link, list, enable, disable, doctor, source")
+    help.push("Valid commands: sync, link, list, show, enable, disable, doctor, source")
     help.push("Run `skill-manager --help` for usage and examples")
     usage(message, help)
 }
@@ -99,8 +101,11 @@ priv fn help_lines(cmd: str) -> Vec<str> {
         out.push("Usage: skill-manager [--global] [--all] [--fields a,b] [--full]")
         out.push("       skill-manager <command> [OPTIONS]")
         out.push("Commands:")
-        out.push("  sync [--global] [--prune-all]       Update declared sources and reconcile links")
-        out.push("  link [--global] [--prune-all]       Reconcile managed links offline (no network)")
+        out.push("  link [--global] [--prune-all] [--dry-run]")
+        out.push("                                      Reconcile managed links offline (no network)")
+        out.push("  show <name>                         Show declarations, links, cache, and SKILL.md metadata")
+        out.push("  sync [--global] [--prune-all] [--dry-run]")
+        out.push("                                      Update declared sources and reconcile links (--dry-run previews)")
         out.push("  list [--global] [--filter <substr>] List declared skills and link status")
         out.push("  enable [--global] [--all] [--replace] <repo> <name>...")
         out.push("                                      Enable skills in the active scope")
@@ -116,7 +121,7 @@ priv fn help_lines(cmd: str) -> Vec<str> {
         out.push("  source available-skills [repo] [--all] [--filter <substr>]")
         out.push("                                      List skills available in cached sources")
         out.push("Scope:")
-        out.push("  --global applies to the bare command and sync, link, list, enable, disable, doctor")
+        out.push("  --global applies to the bare command and sync, link, list, show, enable, disable, doctor")
         out.push("  source subcommands always operate on shared sources; --global is a no-op there")
         out.push("Flags:")
         out.push("  --global                 Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
@@ -125,6 +130,7 @@ priv fn help_lines(cmd: str) -> Vec<str> {
         out.push("  --replace                Replace a same-name declaration from another source or path [default: false]")
         out.push("  --keep-link              Remove the declaration only and keep the on-disk link or directory [default: false]")
         out.push("  --reset                  Discard dirty cache changes when updating sources [default: false]")
+        out.push("  --dry-run                Preview link or sync changes without writing anything [default: false]")
         out.push("  --fields a,b             Comma-separated output fields; allowed: name,link,repo,path,target,enabled_globally,global_conflict [default: name,link,repo,path]")
         out.push("  --full                   Disable content truncation [default: false]")
         out.push("  --version, -v, -V        Print version and exit")
@@ -137,30 +143,43 @@ priv fn help_lines(cmd: str) -> Vec<str> {
         out.push("  skill-manager list --fields name,repo,link")
         out.push("  skill-manager source available-skills --filter tdd")
     } else if cmd == "sync" {
-        out.push("Usage: skill-manager sync [--global] [--prune-all]")
+        out.push("Usage: skill-manager sync [--global] [--prune-all] [--dry-run]")
         out.push("Update cached sources and reconcile managed skill links for the active scope.")
         out.push("A failed source records action failed and does not stop the remaining sources; successful sources still reconcile links and prune is skipped.")
         out.push("Flags:")
         out.push("  --global    Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
         out.push("  --prune-all Confirm pruning >=5 managed links when the declaration list is empty [default: false]")
+        out.push("  --dry-run   Preview remote commits and local link changes without writing anything [default: false]")
         out.push("  --help, -h  Show this help")
         out.push("Examples:")
         out.push("  skill-manager sync")
         out.push("  skill-manager sync --global")
         out.push("  skill-manager --global sync")
         out.push("  skill-manager sync --prune-all")
+        out.push("  skill-manager sync --dry-run")
     } else if cmd == "link" {
-        out.push("Usage: skill-manager link [--global] [--prune-all]")
+        out.push("Usage: skill-manager link [--global] [--prune-all] [--dry-run]")
         out.push("Reconcile managed skill links offline for the active scope (no network access).")
         out.push("Missing cached sources are reported as warnings and skip pruning; the command exits 1 with a sync hint.")
         out.push("Flags:")
         out.push("  --global    Operate on user-global skills (~/.skill-manager.json, ~/.agents/skills/) [default: false]")
         out.push("  --prune-all Confirm pruning >=5 managed links when the declaration list is empty [default: false]")
+        out.push("  --dry-run   Preview would_create/would_update/would_skip/would_prune without writing anything [default: false]")
         out.push("  --help, -h  Show this help")
         out.push("Examples:")
         out.push("  skill-manager link")
         out.push("  skill-manager link --global")
         out.push("  skill-manager link --prune-all")
+        out.push("  skill-manager link --dry-run")
+    } else if cmd == "show" {
+        out.push("Usage: skill-manager show <name>")
+        out.push("Show declarations, managed links, cached source state, and SKILL.md metadata for a skill in both scopes.")
+        out.push("Flags:")
+        out.push("  --global    Accepted as a no-op; show always reports project and global scopes")
+        out.push("  --help, -h  Show this help")
+        out.push("Examples:")
+        out.push("  skill-manager show read")
+        out.push("  skill-manager show verify-skill-manager")
     } else if cmd == "list" {
         out.push("Usage: skill-manager list [--global] [--fields a,b] [--full] [--filter <substr>]")
         out.push("List declared skills and their link status for the active scope.")
@@ -415,6 +434,7 @@ priv fn parse_options(
     allow_replace: bool,
     allow_keep_link: bool,
     allow_reset: bool,
+    allow_dry_run: bool,
     allowed_fields: Vec<str>,
 ) -> ParsedOptions fails { skill_manager.results.AppError } {
     let include_all = false
@@ -428,6 +448,7 @@ priv fn parse_options(
     let replace = false
     let keep_link = false
     let reset = false
+    let dry_run = false
     let i: u64 = 0
     while i < pre_tokens.len() {
         let tok = pre_tokens[i].clone()
@@ -526,6 +547,12 @@ priv fn parse_options(
                 } else {
                     fail unknown_flag(tok, cmd)
                 }
+            } else if tok == "--dry-run" {
+                if allow_dry_run {
+                    dry_run = true
+                } else {
+                    fail unknown_flag(tok, cmd)
+                }
             } else {
                 fail unknown_flag(tok, cmd)
             }
@@ -538,11 +565,11 @@ priv fn parse_options(
     for tok in post_tokens {
         positionals.push(tok.clone())
     }
-    ParsedOptions { include_all, full, fields, positionals, help, strict, filter, prune_all, replace, keep_link, reset }
+    ParsedOptions { include_all, full, fields, positionals, help, strict, filter, prune_all, replace, keep_link, reset, dry_run }
 }
 
 priv fn is_top_command(cmd: str) -> bool {
-    cmd == "sync" || cmd == "link" || cmd == "list" || cmd == "doctor" || cmd == "enable" || cmd == "disable" || cmd == "source"
+    cmd == "sync" || cmd == "link" || cmd == "list" || cmd == "show" || cmd == "doctor" || cmd == "enable" || cmd == "disable" || cmd == "source"
 }
 
 priv fn parse_source(
@@ -556,7 +583,7 @@ priv fn parse_source(
     if sub_opt is .None {
         let between = slice_tokens(pre, src_idx + 1, pre.len())
         let tokens = concat_tokens(prefix, between)
-        let opts = parse_options(tokens, post, "source", false, false, false, false, false, false, false, false, false, [])?
+        let opts = parse_options(tokens, post, "source", false, false, false, false, false, false, false, false, false, false, [])?
         if opts.help {
             return .Help { text: help_text("source") }
         }
@@ -576,7 +603,7 @@ priv fn parse_source(
     let tail = slice_tokens(pre, sub_idx + 1, pre.len())
     let tokens = concat_tokens(concat_tokens(prefix, between), tail)
     if sub == "list" {
-        let opts = parse_options(tokens, post, label, false, false, true, false, false, false, false, false, false, allowed_fields_for(label))?
+        let opts = parse_options(tokens, post, label, false, false, true, false, false, false, false, false, false, false, allowed_fields_for(label))?
         if opts.help {
             return .Help { text: help_text(label) }
         }
@@ -587,7 +614,7 @@ priv fn parse_source(
         return .SourceList { global_flag, fields }
     }
     if sub == "add" {
-        let opts = parse_options(tokens, post, label, false, false, false, false, false, false, false, false, false, [])?
+        let opts = parse_options(tokens, post, label, false, false, false, false, false, false, false, false, false, false, [])?
         if opts.help {
             return .Help { text: help_text(label) }
         }
@@ -601,7 +628,7 @@ priv fn parse_source(
         return .SourceAdd { repo: opts.positionals[0].clone(), global_flag }
     }
     if sub == "remove" {
-        let opts = parse_options(tokens, post, label, false, false, false, false, false, false, false, false, false, [])?
+        let opts = parse_options(tokens, post, label, false, false, false, false, false, false, false, false, false, false, [])?
         if opts.help {
             return .Help { text: help_text(label) }
         }
@@ -615,7 +642,7 @@ priv fn parse_source(
         return .SourceRemove { repo: opts.positionals[0].clone(), global_flag }
     }
     if sub == "update" {
-        let opts = parse_options(tokens, post, label, false, false, false, false, false, false, false, false, true, [])?
+        let opts = parse_options(tokens, post, label, false, false, false, false, false, false, false, false, true, false, [])?
         if opts.help {
             return .Help { text: help_text(label) }
         }
@@ -629,7 +656,7 @@ priv fn parse_source(
         }
         return .SourceUpdate { repo, global_flag, reset: opts.reset }
     }
-    let opts = parse_options(tokens, post, label, true, true, true, true, false, false, false, false, false, allowed_fields_for(label))?
+    let opts = parse_options(tokens, post, label, true, true, true, true, false, false, false, false, false, false, allowed_fields_for(label))?
     if opts.help {
         return .Help { text: help_text(label) }
     }
@@ -670,7 +697,7 @@ pub fn parse_argv(argv: Vec<str>) -> ParsedCommand fails { skill_manager.results
         if has_version_flag(pre) {
             return .Version
         }
-        let opts = parse_options(pre, post, "skill-manager", true, true, true, false, false, false, false, false, false, allowed_fields_for("skill-manager"))?
+        let opts = parse_options(pre, post, "skill-manager", true, true, true, false, false, false, false, false, false, false, allowed_fields_for("skill-manager"))?
         if opts.help {
             return .Help { text: help_text("skill-manager") }
         }
@@ -697,27 +724,40 @@ pub fn parse_argv(argv: Vec<str>) -> ParsedCommand fails { skill_manager.results
     let tail = slice_tokens(pre, top_idx + 1, pre.len())
     let tokens = concat_tokens(prefix, tail)
     if cmd == "link" {
-        let opts = parse_options(tokens, post, "link", false, false, false, false, false, true, false, false, false, [])?
+        let opts = parse_options(tokens, post, "link", false, false, false, false, false, true, false, false, false, true, [])?
         if opts.help {
             return .Help { text: help_text("link") }
         }
         if opts.positionals.len() > 0 {
             fail unexpected_argument(opts.positionals[0].clone(), "link")
         }
-        return .Link { global_scope: global_flag, prune_all: opts.prune_all }
+        return .Link { global_scope: global_flag, prune_all: opts.prune_all, dry_run: opts.dry_run }
     }
     if cmd == "sync" {
-        let opts = parse_options(tokens, post, "sync", false, false, false, false, false, true, false, false, false, [])?
+        let opts = parse_options(tokens, post, "sync", false, false, false, false, false, true, false, false, false, true, [])?
         if opts.help {
             return .Help { text: help_text("sync") }
         }
         if opts.positionals.len() > 0 {
             fail unexpected_argument(opts.positionals[0].clone(), "sync")
         }
-        return .Sync { global_scope: global_flag, prune_all: opts.prune_all }
+        return .Sync { global_scope: global_flag, prune_all: opts.prune_all, dry_run: opts.dry_run }
+    }
+    if cmd == "show" {
+        let opts = parse_options(tokens, post, "show", false, false, false, false, false, false, false, false, false, false, [])?
+        if opts.help {
+            return .Help { text: help_text("show") }
+        }
+        if opts.positionals.len() == 0 {
+            fail usage("`show` requires <name>", help_lines("show"))
+        }
+        if opts.positionals.len() > 1 {
+            fail unexpected_argument(opts.positionals[1].clone(), "show")
+        }
+        return .Show { name: opts.positionals[0].clone(), global_flag: global_flag }
     }
     if cmd == "list" {
-        let opts = parse_options(tokens, post, "list", false, true, true, true, false, false, false, false, false, allowed_fields_for("list"))?
+        let opts = parse_options(tokens, post, "list", false, true, true, true, false, false, false, false, false, false, allowed_fields_for("list"))?
         if opts.help {
             return .Help { text: help_text("list") }
         }
@@ -730,7 +770,7 @@ pub fn parse_argv(argv: Vec<str>) -> ParsedCommand fails { skill_manager.results
         return .List { global_scope: global_flag, fields, full, filter }
     }
     if cmd == "doctor" {
-        let opts = parse_options(tokens, post, "doctor", false, true, false, false, true, false, false, false, false, [])?
+        let opts = parse_options(tokens, post, "doctor", false, true, false, false, true, false, false, false, false, false, [])?
         if opts.help {
             return .Help { text: help_text("doctor") }
         }
@@ -740,7 +780,7 @@ pub fn parse_argv(argv: Vec<str>) -> ParsedCommand fails { skill_manager.results
         return .Doctor { global_scope: global_flag, full: opts.full, strict: opts.strict }
     }
     if cmd == "enable" {
-        let opts = parse_options(tokens, post, "enable", true, false, false, false, false, false, true, false, false, [])?
+        let opts = parse_options(tokens, post, "enable", true, false, false, false, false, false, true, false, false, false, [])?
         if opts.help {
             return .Help { text: help_text("enable") }
         }
@@ -768,7 +808,7 @@ pub fn parse_argv(argv: Vec<str>) -> ParsedCommand fails { skill_manager.results
         return .Enable { global_scope: global_flag, include_all, repo: .Some(first), names, replace: opts.replace }
     }
     if cmd == "disable" {
-        let opts = parse_options(tokens, post, "disable", false, false, false, false, false, false, false, true, false, [])?
+        let opts = parse_options(tokens, post, "disable", false, false, false, false, false, false, false, true, false, false, [])?
         if opts.help {
             return .Help { text: help_text("disable") }
         }

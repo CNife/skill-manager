@@ -19,6 +19,7 @@ pub struct SourceEnsured {
     pub old_commit: Option<str> = .None
     pub error: str = ""
     pub recovery: str = ""
+    pub changes: str = ""
 }
 
 pub struct DiscardedEntry {
@@ -39,6 +40,7 @@ pub struct SyncResult {
     pub sources: Vec<SourceEnsured> = []
     pub links: Vec<LinkDone> = []
     pub warnings: Vec<WarningItem> = []
+    pub dry_run: bool = false
 }
 
 pub struct LinkRunResult {
@@ -46,6 +48,7 @@ pub struct LinkRunResult {
     pub links: Vec<LinkDone> = []
     pub warnings: Vec<WarningItem> = []
     pub missing_repos: Vec<str> = []
+    pub dry_run: bool = false
 }
 
 pub struct SourceRow {
@@ -180,6 +183,43 @@ pub struct DoctorProblem {
 
 pub struct DoctorResult {
     pub problems: Vec<DoctorProblem> = []
+}
+
+pub struct ShowScope {
+    pub scope: str
+    pub decl_file: str
+    pub declared: bool
+    pub repo: str = ""
+    pub path: str = ""
+    pub link: str
+    pub link_path: str
+    pub target: str = ""
+}
+
+pub struct ShowSource {
+    pub repo: str
+    pub cached: bool
+    pub cache_dir: str
+    pub commit: str = ""
+    pub committed_at: str = ""
+    pub dirty: bool = false
+}
+
+pub struct ShowSkill {
+    pub dir: str
+    pub name: str = ""
+    pub description: str = ""
+    pub internal: bool = false
+    pub files: Vec<str> = []
+}
+
+pub struct ShowResult {
+    pub name: str
+    pub declared: bool
+    pub scopes: Vec<ShowScope> = []
+    pub sources: Vec<ShowSource> = []
+    pub skill: Option<ShowSkill> = .None
+    pub warnings: Vec<WarningItem> = []
 }
 
 pub fn doctor_has_errors(res: DoctorResult) -> bool {
