@@ -643,3 +643,95 @@ test "filtered list zero state reports the filter instead of empty declarations"
     assert !out.contains("source available-skills")
     assert !out.contains("0 skills declared")
 }
+
+test "encode_link and phase 2 outcomes" {
+    let empty_link = skill_manager.results.LinkRunResult { scope: "project" }
+    let empty_out: str = encode_link(empty_link)
+    assert empty_out == "scope: project\nsummary: nothing to link\nlinks: 0 links\nhelp[2]: skill-manager list,skill-manager doctor"
+
+    let link_links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone { name: "alpha", action: "created", target: .Some("/cache/acme/x/skills/alpha") },
+    ]
+    let missing_rep: skill_manager.results.WarningItem = skill_manager.results.WarningItem {
+        code: "source_not_cached",
+        message: "source 'acme/ghost' is not cached; run 'skill-manager source add acme/ghost' or 'skill-manager sync' to fetch it",
+    }
+    let missing_link = skill_manager.results.LinkRunResult {
+        scope: "project",
+        links: link_links,
+        warnings: [missing_rep],
+        missing_repos: ["acme/ghost"],
+    }
+    let missing_out: str = encode_link(missing_link)
+    assert missing_out.contains("summary: 1 link (created 1); 1 source not cached")
+    assert missing_out.contains("links[1]{name,action,target}:")
+    assert missing_out.contains("warnings[1]{code,message}:")
+    assert missing_out.contains("help[3]: ")
+    assert missing_out.contains("skill-manager sync")
+
+    let failed_source = skill_manager.results.SourceEnsured {
+        repo: "acme/alpha",
+        commit: "",
+        action: "failed",
+        error: "git pull failed (exit 1)",
+    }
+    let failed_sync = skill_manager.results.SyncResult {
+        scope: "project",
+        sources: [failed_source],
+    }
+    let failed_sync_out: str = encode_sync(failed_sync)
+    assert failed_sync_out.contains("summary: 1 source (failed 1)")
+    assert failed_sync_out.contains("sources[1]{repo,commit,action,error}:")
+    assert failed_sync_out.contains("error")
+    assert failed_sync_out.contains("skill-manager source update --reset acme/alpha")
+
+    let failed_update = skill_manager.results.SourceEnsured {
+        repo: "acme/alpha",
+        commit: "",
+        action: "failed",
+        error: "git pull failed (exit 1)",
+    }
+    let failed_res = skill_manager.results.SourceUpdateResult { updates: [failed_update] }
+    let failed_update_out: str = encode_source_update(failed_res)
+    assert failed_update_out.contains("summary: 1 source (failed 1)")
+    assert failed_update_out.contains("updates[1]{repo,commit,action,error}:")
+    assert failed_update_out.contains("help[1]: skill-manager source update --reset acme/alpha")
+
+    let reset_row = skill_manager.results.SourceEnsured {
+        repo: "acme/alpha",
+        commit: "new123",
+        action: "reset",
+        old_commit: .Some("old456"),
+    }
+    let discarded_row = skill_manager.results.DiscardedEntry {
+        repo: "acme/alpha",
+        status: "M",
+        path: "skills/read/SKILL.md",
+    }
+    let reset_res = skill_manager.results.SourceUpdateResult {
+        updates: [reset_row],
+        reset: true,
+        discarded: [discarded_row],
+    }
+    let reset_out: str = encode_source_update(reset_res)
+    assert reset_out.contains("summary: 1 source (reset 1)")
+    assert reset_out.contains("acme/alpha,new123,reset,old456")
+    assert reset_out.contains("discarded[1]{repo,status,path}:")
+    assert reset_out.contains("acme/alpha,M,skills/read/SKILL.md")
+    assert reset_out.contains("help[1]: skill-manager doctor")
+
+    let replaced_outcome = skill_manager.results.EnableOutcome {
+        action: "replaced",
+        name: "swap",
+        repo: "acme/beta",
+        path: "alt/swap",
+    }
+    let replaced = skill_manager.results.EnableResult {
+        scope: "project",
+        outcomes: [replaced_outcome],
+    }
+    let replaced_out: str = encode_enable(replaced)
+    assert replaced_out.contains("summary: \"1 skill (0 enabled, 1 replaced, 0 already_enabled)\"")
+    assert replaced_out.contains("replaced,swap,acme/beta,alt/swap")
+    assert replaced_out.contains("help[1]: skill-manager list")
+}

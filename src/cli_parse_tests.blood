@@ -354,13 +354,26 @@ test "help is available at every command level" {
     assert root_help.contains("source list")
     assert root_help.contains("source add <owner/repo>")
     assert root_help.contains("source remove <owner/repo>")
-    assert root_help.contains("source update [owner/repo]")
+    assert root_help.contains("source update [--reset] [owner/repo]")
+    assert root_help.contains("link [--global] [--prune-all]")
     assert root_help.contains("source available-skills")
     assert root_help.contains("Scope:")
     let doctor_global_help = help_for(["doctor", "--global", "--help"])
     assert doctor_global_help.contains("Usage: skill-manager doctor")
     let source_global_help = help_for(["source", "list", "--global", "--help"])
     assert source_global_help.contains("Usage: skill-manager source list")
+    let link_help = help_for(["link", "--help"])
+    assert link_help.contains("Usage: skill-manager link [--global] [--prune-all]")
+    assert link_help.contains("--prune-all")
+    assert link_help.contains("Examples:")
+    let sync_help = help_for(["sync", "--help"])
+    assert sync_help.contains("--prune-all")
+    let enable_help = help_for(["enable", "--help"])
+    assert enable_help.contains("--replace")
+    let disable_help = help_for(["disable", "--help"])
+    assert disable_help.contains("--keep-link")
+    let source_update_help2 = help_for(["source", "update", "--help"])
+    assert source_update_help2.contains("--reset")
 }
 
 test "unknown commands list available commands" {
@@ -478,4 +491,60 @@ test "source positional arguments validate arity" {
     assert extra_available.message == "unexpected argument `extra` for `source available-skills`"
     let extra_list = assert_usage_error(["source", "list", "extra"], "unexpected argument `extra` for `source list`")
     assert extra_list.message == "unexpected argument `extra` for `source list`"
+}
+
+test "phase 2 flags parse on their commands" {
+    let link_default = match parse_ok(["link"]) {
+        .Link { global_scope, prune_all } => !global_scope && !prune_all,
+        _ => false,
+    }
+    assert link_default
+    let link_ok = match parse_ok(["link", "--prune-all", "--global"]) {
+        .Link { global_scope, prune_all } => global_scope && prune_all,
+        _ => false,
+    }
+    assert link_ok
+    let link_all_err = parse_error(["link", "--all"])
+    assert link_all_err.code == "usage_error"
+    let link_replace_err = parse_error(["link", "--replace"])
+    assert link_replace_err.code == "usage_error"
+    assert link_replace_err.message == "unknown flag --replace for `link`"
+    let sync_ok = match parse_ok(["sync", "--prune-all"]) {
+        .Sync { prune_all, .. } => prune_all,
+        _ => false,
+    }
+    assert sync_ok
+    let enable_ok = match parse_ok(["enable", "--replace", "acme/x", "alpha"]) {
+        .Enable { replace, .. } => replace,
+        _ => false,
+    }
+    assert enable_ok
+    let enable_name_ok = match parse_ok(["enable", "--replace", "alpha"]) {
+        .Enable { replace, repo, .. } => replace && repo.is_none(),
+        _ => false,
+    }
+    assert enable_name_ok
+    let disable_ok = match parse_ok(["disable", "--keep-link", "alpha"]) {
+        .Disable { keep_link, .. } => keep_link,
+        _ => false,
+    }
+    assert disable_ok
+    let update_ok = match parse_ok(["source", "update", "--reset", "acme/x"]) {
+        .SourceUpdate { reset, repo, .. } => {
+            let repo_ok = match repo {
+                .Some(r) => r == "acme/x",
+                .None => false,
+            }
+            reset && repo_ok
+        }
+        _ => false,
+    }
+    assert update_ok
+    let update_all_ok = match parse_ok(["source", "update", "--reset"]) {
+        .SourceUpdate { reset, repo, .. } => reset && repo.is_none(),
+        _ => false,
+    }
+    assert update_all_ok
+    let update_unknown = parse_error(["source", "update", "--prune-all"])
+    assert update_unknown.code == "usage_error"
 }

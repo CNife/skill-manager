@@ -639,3 +639,53 @@ test "terminal width reads columns with floor and fallback" {
         assert terminal_width() == 80u64
     }
 }
+
+test "phase 2 outcomes render failed sources link zero state and replaced enable" {
+    let failed = skill_manager.results.SourceEnsured {
+        repo: "acme/alpha",
+        commit: "",
+        action: "failed",
+        error: "git pull failed (exit 1)",
+    }
+    let failed_outcome = source_outcome(failed.clone())
+    assert failed_outcome.action == "failed"
+    assert !failed_outcome.ok
+    assert failed_outcome.detail.contains("git pull failed")
+    let beta = skill_manager.results.SourceEnsured {
+        repo: "acme/beta",
+        commit: "def456",
+        action: "failed",
+        error: "git clone failed",
+    }
+    let summary: str = format_failed_sources([failed.clone(), beta], false)
+    assert summary.contains("2 sources failed")
+    assert summary.contains("skill-manager source update --reset acme/alpha")
+    assert summary.contains("skill-manager source update --reset acme/beta")
+    let single: str = format_failed_sources([failed.clone()], false)
+    assert single.contains("1 source failed")
+    assert format_failed_sources([], false) == ""
+
+    let empty_link = skill_manager.results.LinkRunResult { scope: "project" }
+    assert format_link(empty_link, ".", "/home/x", false) == "Nothing to link.\n"
+    let rendered_link = skill_manager.results.LinkRunResult {
+        scope: "project",
+        links: [skill_manager.results.LinkDone { name: "alpha", action: "created", target: .Some("/cache/acme/x/skills/alpha") }],
+    }
+    let link_text: str = format_link(rendered_link, ".", "/home/x", false)
+    assert link_text.contains("alpha")
+    assert link_text.contains("linked")
+
+    let replaced = skill_manager.results.EnableResult {
+        scope: "project",
+        outcomes: [skill_manager.results.EnableOutcome {
+            action: "replaced",
+            name: "swap",
+            repo: "acme/beta",
+            path: "alt/swap",
+        }],
+    }
+    let enable_text: str = format_enable(replaced, ".", "/home/x", false)
+    assert enable_text.contains("replaced")
+    assert enable_text.contains("swap")
+    assert enable_text.contains("acme/beta:alt/swap")
+}

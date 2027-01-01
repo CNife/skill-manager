@@ -6,7 +6,7 @@ import ael.ref as ref
 
 main = ael.Component("main") {
     title = "Entrypoint & Command Dispatcher"
-    statement = "Blood main entry: version fast path, TTY/TOON track selection, scope resolution, command dispatch, Skill Board launch, source --global warning emission, doctor --strict exit gating, and structured error emission."
+    statement = "Blood main entry: version fast path, TTY/TOON track selection, scope resolution, command dispatch (sync, link, list, enable, disable, doctor, source), Skill Board launch, source --global warning emission, doctor --strict exit gating, failed-source and missing-cache exit 1 gating, and structured error emission."
     uses = [
         ael.Use(ref.component("cli_parse")) { purpose = "Parse argv, help requests, and the version fast path" }
         ael.Use(ref.component("commands")) { purpose = "Run sync, list, enable, disable, doctor, source, and Home View use cases" }
@@ -25,7 +25,7 @@ main = ael.Component("main") {
 
 cli_parse = ael.Component("cli_parse") {
     title = "CLI Argument Parser & Help"
-    statement = "Strict argv parser for root, sync, list, doctor, enable, disable, and source subcommands with per-command help, flag whitelists (--fields, --filter, --strict), --fields validation, illegal-flag validation before help, and --version fast-path detection."
+    statement = "Strict argv parser for root, sync, link, list, doctor, enable, disable, and source subcommands with per-command help, flag whitelists (--fields, --filter, --strict, --prune-all, --replace, --keep-link, --reset), --fields validation, illegal-flag validation before help, and --version fast-path detection."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Return structured usage errors with exit code 2" }
     ]
@@ -43,7 +43,7 @@ cli_parse = ael.Component("cli_parse") {
 
 commands = ael.Component("commands") {
     title = "Application Command Use Cases"
-    statement = "Orchestrates sync, list (with --filter), enable (with selective --all hints), disable, doctor (severity-graded problems, --global scope, --strict), source management, Home View, and Skill Board build/commit across config, sources, scanner, links, board, paths, and render progress seams."
+    statement = "Orchestrates offline link reconciliation shared with sync, partial-failure source updates with explicit --reset, list (with --filter), enable (with selective --all hints and --replace), disable (with --keep-link), doctor (severity-graded problems, --global scope, --strict), source management, Home View, and Skill Board build/commit across config, sources, scanner, links, board, paths, and render progress seams."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Read and atomically persist declarations and global config" }
         ael.Use(ref.component("paths")) { purpose = "Resolve scope directories and display paths" }
@@ -61,6 +61,7 @@ commands = ael.Component("commands") {
         ael.Forbid(ref.component("board_ui")) { reason = "Use cases must not depend on interactive UI rendering" }
         ael.Forbid(ref.component("style")) { reason = "Use cases must not depend on presentation constants" }
     ]
+    preserves = [ref.invariant("empty-declaration-prune-guard")]
 }
 
 config = ael.Component("config") {
@@ -98,7 +99,7 @@ paths = ael.Component("paths") {
 
 sources = ael.Component("sources") {
     title = "Git Source Cache"
-    statement = "Clones, pulls, and manages sparse blobless git source caches in the XDG cache directory and records HEAD commits in global config."
+    statement = "Clones, pulls, detects dirty/untracked changes, hard-resets sources to upstream (reattaching detached HEAD), manages sparse blobless git source caches in the XDG cache directory, and records HEAD commits in global config."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Read and persist source commit records" }
         ael.Use(ref.component("paths")) { purpose = "Resolve the source cache root" }
@@ -182,7 +183,7 @@ board = ael.Component("board") {
 
 results = ael.Component("results") {
     title = "Structured Result DTOs"
-    statement = "Typed command result and error records shared by TOON encoding, TTY renderers, and command use cases."
+    statement = "Typed command result and error records shared by TOON encoding, TTY renderers, and command use cases, including LinkRunResult, failed-source error/recovery fields, and discarded reset entries."
     forbids = [
         ael.Forbid(ref.component("main")) { reason = "Result DTOs are leaf data contracts" }
         ael.Forbid(ref.component("commands")) { reason = "Result DTOs must not depend on command orchestration" }
@@ -198,7 +199,7 @@ results = ael.Component("results") {
 
 toon = ael.Component("toon") {
     title = "TOON Encoder for Non-TTY Output"
-    statement = "Encodes structured results and errors as Token-Oriented Object Notation with minimal default fields, precomputed summaries (including accurate cached-source counts), content truncation with scope-aware and invocation-preserving help, doctor severity columns, source warnings, skipped-link reasons, definitive zero states, and executable help suggestions."
+    statement = "Encodes structured results and errors as Token-Oriented Object Notation with minimal default fields, precomputed summaries (including accurate cached-source counts), content truncation with scope-aware and invocation-preserving help, doctor severity columns, source warnings, skipped-link reasons, offline link run documents, failed-source recovery help, reset discarded lists, definitive zero states, and executable help suggestions."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Encode typed command results and application errors" }
     ]
@@ -221,7 +222,7 @@ style = ael.Component("style") {
 
 render = ael.Component("render") {
     title = "TTY Human Renderer"
-    statement = "Renders structured results into TTY human output: sectioned rounded tables, colored status words, CJK-aware wrapping, progress lines, NO_COLOR handling, skipped-link reasons in link outcomes, and doctor grouping with severity columns."
+    statement = "Renders structured results into TTY human output: sectioned rounded tables, colored status words, CJK-aware wrapping, progress lines, NO_COLOR handling, skipped-link reasons in link outcomes, offline link zero state, failed-source recovery summaries, replaced enable outcomes, and doctor grouping with severity columns."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Format typed command result DTOs for stdout" }
         ael.Use(ref.component("paths")) { purpose = "Abbreviate display paths relative to cwd or home" }
@@ -391,13 +392,36 @@ dec_explicit_name = ael.Decision("explicit-skill-name") {
 
 dec_sync_reconcile = ael.Decision("sync-reconcile-managed-links") {
     title = "Sync reconciles managed symlinks while preserving external entries"
-    statement = "sync creates, updates, and prunes symlinks in .agents/skills/ whose targets lie inside the source cache, without touching external symlinks or non-symlink entries."
-    rationale = "Removing or switching a declared skill in .skill-manager.json on one machine must take effect on another machine after sync. Ownership is determined unambiguously by whether the symlink target resolves inside the source cache root, avoiding separate ownership metadata while keeping user-created links and local directories intact."
+    statement = "sync creates, updates, and prunes symlinks in .agents/skills/ whose targets lie inside the source cache, without touching external symlinks or non-symlink entries. The reconcile step is shared with the pure-offline link command (sync = update declared sources + reconcile_links); link never runs git or network subprocesses, links cached sources best-effort, records missing cached sources as warnings, skips pruning while any declared source is missing, and exits 1 with a sync hint."
+    rationale = "Removing or switching a declared skill in .skill-manager.json on one machine must take effect on another machine after sync, while offline repair and declaration edits must not need network access or duplicate pulls. Ownership is determined unambiguously by whether the symlink target resolves inside the source cache root, avoiding separate ownership metadata while keeping user-created links and local directories intact."
     rejected_alternatives = {
         "add-only-sync": "Leaves stale managed symlinks behind when declarations are removed or switched on another machine."
         "delete-all-undeclared": "Risks deleting user-created external symlinks or local skill directories not managed by skill-manager."
+        "link-clones-missing": "Mixes network I/O into the offline reconcile path and makes link fail rather than reporting every missing cached source at once."
     }
     governs = [ref.component("links"), ref.component("commands")]
+}
+
+dec_partial_failure_reset = ael.Decision("source-update-partial-failure-and-reset") {
+    title = "Source updates isolate failures and cache reset is explicit"
+    statement = "source update and sync record a failed source row with error and recovery command, continue with remaining sources, still link skills from successful sources in sync, skip prune when any source fails, summarize failure counts with recovery commands, and exit 1. Dirty or detached caches are repaired only through explicit source update --reset [repo], which lists discarded dirty/untracked entries before running git fetch, git reset --hard FETCH_HEAD, git clean -fd, detached-HEAD reattachment, and sparse materialization recomputation; doctor points cache_dirty and cache_detached_head fixes at it."
+    rationale = "One dirty cache must not block the rest of a topgrade or full sync, and uncommitted local work must never be discarded silently; explicit reset gives agents and users a deterministic repair command."
+    rejected_alternatives = {
+        "fail-fast-update": "Lets one dirty cache abort the entire batch and leaves remaining sources and links stale."
+        "auto-reset-on-pull-failure": "Silently discards uncommitted local changes without explicit opt-in."
+    }
+    governs = [ref.component("commands"), ref.component("sources"), ref.component("results"), ref.component("toon"), ref.component("render"), ref.component("main")]
+}
+
+dec_step_declarations = ael.Decision("single-step-declarations-and-prune-guard") {
+    title = "Single-step declaration edits align with the Skill Board and guard bulk pruning"
+    statement = "enable --replace atomically swaps a same-name declaration in the same scope to another source or path and retargets its managed link while cross-scope conflicts still reject the batch; disable --keep-link removes only the declaration and keeps the on-disk link or directory; sync and link refuse to prune >=5 stale managed links when the declaration list is empty unless --prune-all is passed."
+    rationale = "Agents and users editing declarations from the CLI need the same one-step source swap the Skill Board offers, a way to drop external links from declarations without touching disk, and protection against accidental mass pruning when declarations disappear (for example after a bad merge)."
+    rejected_alternatives = {
+        "enable-auto-pull": "Mixes network cache updates into declaration commands; network updates stay in source update and sync."
+        "manual-json-edit": "Forces hand edits of .skill-manager.json for swaps and external-link declaration cleanup."
+    }
+    governs = [ref.component("cli_parse"), ref.component("commands"), ref.component("results"), ref.component("toon"), ref.component("render")]
 }
 
 dec_scan_filtering = ael.Decision("source-scan-filtering") {
@@ -478,6 +502,13 @@ inv_board_atomic_commit = ael.Invariant("board-plan-validated-before-write") {
     scope = [ref.component("board"), ref.component("commands")]
 }
 
+inv_empty_decl_prune_guard = ael.Invariant("empty-declaration-prune-guard") {
+    title = "Bulk prune with empty declarations requires --prune-all"
+    statement = "When a scope declares zero skills and find_stale_managed_links finds >=5 managed links, sync and link refuse with prune_refused unless --prune-all is passed."
+    category = "safety"
+    scope = [ref.component("commands")]
+}
+
 inv_unique_skill_names = ael.Invariant("unique-single-segment-skill-names") {
     title = "Declared skill names are unique single path segments"
     statement = "Within a scope's .skill-manager.json, every skill name is a single path segment and no two declarations share the same name."
@@ -502,6 +533,12 @@ bind_inv_board = impl.Bind(ref.invariant("board-plan-validated-before-write")) {
     verified_by = [
         impl.file("src/board_tests.blood")
         impl.file(".agents/skills/verify-skill-manager/features/skill-board.md")
+    ]
+}
+bind_inv_prune = impl.Bind(ref.invariant("empty-declaration-prune-guard")) {
+    verified_by = [
+        impl.file("src/commands_tests.blood")
+        impl.file(".agents/skills/verify-skill-manager/features/sync-and-links.md")
     ]
 }
 bind_inv_names = impl.Bind(ref.invariant("unique-single-segment-skill-names")) {
