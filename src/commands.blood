@@ -236,8 +236,83 @@ priv fn validate_repo_mapped(repo: str, context: str) fails { skill_manager.resu
     try {
         skill_manager.config.validate_repo(repo, context)?
     } catch {
-        err => fail config_failure(err.message.clone())
+        err => {
+            let help: Vec<str> = []
+            help.push("Run `skill-manager --help` for usage and examples")
+            fail skill_manager.results.AppError {
+                code: "usage_error",
+                message: err.message.clone(),
+                help: help,
+                exit_code: 2,
+            }
+        }
     }
+}
+
+priv fn contains_ci(haystack: str, needle_lower: str) -> bool {
+    if needle_lower.is_empty() {
+        return true
+    }
+    std.text.ascii_lower_str(haystack).contains(needle_lower)
+}
+
+priv fn matches_filter(needle_lower: str, name: str, repo: str, path: str) -> bool {
+    contains_ci(name, needle_lower.clone()) || contains_ci(repo, needle_lower.clone()) || contains_ci(path, needle_lower.clone())
+}
+
+priv fn skipped_link_reason(detail: str, scope: str) -> str {
+    let sync_cmd: str = if scope == "global" {
+        "skill-manager --global sync"
+    } else {
+        "skill-manager sync"
+    }
+    if detail.starts_with("external symlink") {
+        return "${detail}; left untouched (remove the link or declare its target, then run '${sync_cmd}')"
+    }
+    "${detail}; move or remove it, then run '${sync_cmd}'"
+}
+
+priv fn link_done_for(link_result: skill_manager.links.LinkResult, scope: str) -> skill_manager.results.LinkDone {
+    let reason: Option<str> = if link_result.action == "skipped" {
+        .Some(skipped_link_reason(link_result.reason.clone(), scope))
+    } else {
+        .None
+    }
+    skill_manager.results.LinkDone {
+        name: link_result.name.clone(),
+        action: link_result.action.clone(),
+        target: .Some(link_result.target.clone()),
+        reason: reason,
+    }
+}
+
+priv fn scan_has_name(repo_dir: str, name: str) -> bool needs { std.sys.Fs } {
+    let found = skill_manager.scanner.scan_skills(repo_dir, true)
+    for s in found {
+        if s.name == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn scan_has_path(repo_dir: str, skill_path: str) -> bool needs { std.sys.Fs } {
+    let found = skill_manager.scanner.scan_skills(repo_dir, true)
+    for s in found {
+        if s.path == skill_path {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cached_sources_have_skill_name(cache_root: str, name: str) -> bool needs { std.sys.Fs } {
+    for cached_repo in skill_manager.sources.list_cached_repos(cache_root) {
+        if scan_has_name(std.path.join(cache_root, cached_repo.clone()), name) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn doctor_load_global_config(path: str) -> GlobalLoad needs { std.sys.Fs } {
@@ -510,11 +585,7 @@ priv fn ensure_sources_and_links(skill_refs: Vec<skill_manager.config.SkillRef>,
             }
         }
         progress.done()
-        sync.links.push(skill_manager.results.LinkDone {
-            name: skill.name.clone(),
-            action: link_result.action.clone(),
-            target: .Some(link_result.target.clone()),
-        })
+        sync.links.push(link_done_for(link_result, scope))
     }
     sync
 }
@@ -623,28 +694,20 @@ pub fn run_sync(decl_path: str, skills_dir: str, global_cfg_path: str, cache_roo
                 fail config_failure(err.message.clone())
             }
         }
-        let link_done = skill_manager.results.LinkDone {
-            name: skill.name.clone(),
-            action: link_result.action.clone(),
-            target: .Some(link_result.target.clone()),
-        }
+        let link_done = link_done_for(link_result, scope)
         result.links.push(link_done.clone())
         progress.emit(skill_manager.render.link_outcome(link_done, cwd, home))
     }
     let pruned = skill_manager.links.prune_managed_links(declared_names, cache_root, skills_dir)
     for link_result in pruned {
-        let link_done = skill_manager.results.LinkDone {
-            name: link_result.name.clone(),
-            action: link_result.action.clone(),
-            target: .Some(link_result.target.clone()),
-        }
+        let link_done = link_done_for(link_result, scope)
         result.links.push(link_done.clone())
         progress.emit(skill_manager.render.link_outcome(link_done, cwd, home))
     }
     result
 }
 
-pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, global_decl_path: str) -> skill_manager.results.ListResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, filter: Option<str>, global_decl_path: str) -> skill_manager.results.ListResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
     let label = declaration_label(decl_path, global_decl_path)
     let proj = load_declarations_for_list_sync(decl_path, label)?
     let global_cfg = load_global_config_mapped(global_cfg_path)?
@@ -664,8 +727,12 @@ pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_roo
         })
     }
     let (global_hint, warnings) = load_global_hint(decl_path, global_decl_path)
+    let needle_lower: str = if filter is .Some(f) { std.text.ascii_lower_str(f.clone()) } else { "" }
     let skills: Vec<skill_manager.results.SkillStatus> = []
     for skill in proj.skills {
+        if !matches_filter(needle_lower, skill.name.clone(), skill.repo.clone(), skill.path.clone()) {
+            continue
+        }
         let hit_opt = hint_lookup(global_hint, skill.name)
         let enabled_globally: Option<bool> = if global_hint.active {
             .Some(hit_opt.is_some())
@@ -700,6 +767,7 @@ pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_roo
     skill_manager.results.ListResult {
         scope: scope.clone(),
         decl_file: decl_path.clone(),
+        filter: filter.clone(),
         skills: skills,
         source_rows: source_rows,
         warnings: warnings,
@@ -707,7 +775,7 @@ pub fn run_list(decl_path: str, skills_dir: str, global_cfg_path: str, cache_roo
 }
 
 pub fn run_home(bin_display: str, decl_path: str, skills_dir: str, global_cfg_path: str, cache_root: str, scope: str, global_decl_path: str) -> skill_manager.results.HomeResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
-    let list = run_list(decl_path, skills_dir, global_cfg_path, cache_root, scope, global_decl_path)?
+    let list = run_list(decl_path, skills_dir, global_cfg_path, cache_root, scope, .None, global_decl_path)?
     let global_cfg = load_global_config_mapped(global_cfg_path)?
     let registered: u64 = global_cfg.sources.len()
     let cached: u64 = skill_manager.sources.list_cached_repos(cache_root).len()
@@ -887,7 +955,7 @@ pub fn run_enable(decl_path: str, skills_dir: str, global_cfg_path: str, cache_r
 
     let resolved: Vec<ResolvedSkill> = []
     let failures: Vec<str> = []
-    let has_not_found: bool = false
+    let need_all_hint: bool = false
     let cloned_repos: Set<str> = Set.new()
 
     if !has_repo {
@@ -936,7 +1004,11 @@ pub fn run_enable(decl_path: str, skills_dir: str, global_cfg_path: str, cache_r
                 continue
             }
             if matches.is_empty() {
-                has_not_found = true
+                if !include_all {
+                    if cached_sources_have_skill_name(cache_root, name) {
+                        need_all_hint = true
+                    }
+                }
                 failures.push("skill '${name}' not found in any cached source; run 'skill-manager source available-skills' to list available skills")
             } else if matches.len() > 1 {
                 let candidates: Vec<str> = []
@@ -994,7 +1066,11 @@ pub fn run_enable(decl_path: str, skills_dir: str, global_cfg_path: str, cache_r
                     ps_name = ps.name.clone()
                 }
                 if !ps_present {
-                    has_not_found = true
+                    if !include_all {
+                        if scan_has_path(std.path.join(cache_root, repo_name.clone()), arg.clone()) {
+                            need_all_hint = true
+                        }
+                    }
                     failures.push("skill path '${arg}' not found in cached repo '${repo_name}'; run 'skill-manager source available-skills ${repo_name}' to list available skills")
                     continue
                 }
@@ -1038,7 +1114,11 @@ pub fn run_enable(decl_path: str, skills_dir: str, global_cfg_path: str, cache_r
                         })
                         continue
                     }
-                    has_not_found = true
+                    if !include_all {
+                        if scan_has_name(std.path.join(cache_root, repo_name.clone()), arg.clone()) {
+                            need_all_hint = true
+                        }
+                    }
                     failures.push("skill '${arg}' not found in cached repo '${repo_name}'; run 'skill-manager source available-skills ${repo_name}' to list available skills")
                     continue
                 }
@@ -1077,7 +1157,7 @@ pub fn run_enable(decl_path: str, skills_dir: str, global_cfg_path: str, cache_r
 
     if !failures.is_empty() {
         let msg = std.text.join(failures, "; ")
-        let final_msg: str = if has_not_found && !include_all {
+        let final_msg: str = if need_all_hint && !include_all {
             "${msg} (hint: use --all to include hidden or internal skills)"
         } else {
             msg.clone()
@@ -1240,7 +1320,7 @@ priv fn doctor_scope_checks(scope_label: str, decls: skill_manager.config.SkillD
                     code: "declared_path_invalid",
                     scope: scope_label.clone(),
                     message: "skill '${skill.name}' path '${skill.path}' not found or missing SKILL.md in ${skill.repo}",
-                    fix: "Fix the path, or skill-manager source update",
+                    fix: "Disable and re-enable with the new path, or edit the declaration file",
                     name: .Some(skill.name.clone()),
                     repo: .Some(skill.repo.clone()),
                     path: .Some(skill.path.clone()),
@@ -1258,44 +1338,65 @@ priv fn doctor_scope_checks(scope_label: str, decls: skill_manager.config.SkillD
         for entry in entries {
             let full = std.path.join(skills_dir, entry.name.clone())
             if skill_manager.links.is_symlink(full.clone()) && !declared_names.contains(entry.name.clone()) {
-                let managed = skill_manager.links.is_managed_link(full, cache_root)
-                let fix_text: str = if managed {
-                    sync_cmd.clone()
+                let managed = skill_manager.links.is_managed_link(full.clone(), cache_root)
+                if managed {
+                    problems.push(skill_manager.results.DoctorProblem {
+                        code: "orphan_link",
+                        scope: scope_label.clone(),
+                        severity: "error",
+                        message: "managed link '${entry.name}' exists in ${scope_label} skills dir but no declaration references it",
+                        fix: sync_cmd.clone(),
+                        name: .Some(entry.name.clone()),
+                    })
                 } else {
-                    "Remove the link manually, or add a declaration with enable"
+                    let target_opt: Option<str> = try {
+                        .Some(skill_manager.links.resolve_link_target(full.clone())?)
+                    } catch {
+                        std.sys.IoError { .. } => .None
+                    }
+                    let message: str = if target_opt is .Some(t) {
+                        "link '${entry.name}' points to ${t.clone()} outside the source cache and no declaration references it"
+                    } else {
+                        "link '${entry.name}' at ${full.clone()} has an unreadable symlink target and no declaration references it"
+                    }
+                    problems.push(skill_manager.results.DoctorProblem {
+                        code: "unmanaged_link",
+                        scope: scope_label.clone(),
+                        severity: "info",
+                        message: message,
+                        fix: "No action needed; declare it with enable if you want skill-manager to manage it",
+                        name: .Some(entry.name.clone()),
+                    })
                 }
-                problems.push(skill_manager.results.DoctorProblem {
-                    code: "orphan_link",
-                    scope: scope_label.clone(),
-                    message: "link '${entry.name}' exists in ${scope_label} skills dir but no declaration references it",
-                    fix: fix_text,
-                    name: .Some(entry.name.clone()),
-                })
             }
         }
     }
 }
 
-pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: str, global_skills_dir: str, global_cfg_path: str, cache_root: str) -> skill_manager.results.DoctorResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: str, global_skills_dir: str, global_cfg_path: str, cache_root: str, global_only: bool) -> skill_manager.results.DoctorResult needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let problems: Vec<skill_manager.results.DoctorProblem> = []
     let same_scope = skill_manager.paths.resolve_best_effort(proj_decl_path) == skill_manager.paths.resolve_best_effort(global_decl_path)
 
-    let pl = try_load_decls_for_list_sync(proj_decl_path, "project config")
-    let proj_present = pl.ok
-    let proj_msg = pl.message.clone()
-    let proj_decl = pl.decls.clone()
-    if !proj_present {
-        problems.push(skill_manager.results.DoctorProblem {
-            code: "declaration_parse_error",
-            scope: "project",
-            message: proj_msg,
-            fix: "Fix the declaration file",
-        })
+    let proj_present: bool = false
+    let proj_decl = skill_manager.config.SkillDeclarations.empty()
+    if !global_only {
+        let pl = try_load_decls_for_list_sync(proj_decl_path, "project config")
+        proj_present = pl.ok
+        let proj_msg = pl.message.clone()
+        proj_decl = pl.decls.clone()
+        if !proj_present {
+            problems.push(skill_manager.results.DoctorProblem {
+                code: "declaration_parse_error",
+                scope: "project",
+                message: proj_msg,
+                fix: "Fix the declaration file",
+            })
+        }
     }
 
     let global_present: bool = false
     let global_decl = skill_manager.config.SkillDeclarations.empty()
-    if !same_scope {
+    if global_only || !same_scope {
         let gl = try_load_decls_for_list_sync(global_decl_path, "global skills config")
         let gl_ok = gl.ok
         let gl_msg = gl.message.clone()
@@ -1391,7 +1492,7 @@ pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: s
         registered_set.insert(r.clone())
     }
 
-    if proj_present {
+    if !global_only && proj_present {
         check_declared_sources("project", proj_decl, registered_set, mut problems)
     }
     if global_present {
@@ -1409,15 +1510,18 @@ pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: s
             })
         }
     }
-    for r in registered_vec {
-        if cached_set.contains(r.clone()) && !declared_repos.contains(r.clone()) {
-            problems.push(skill_manager.results.DoctorProblem {
-                code: "orphan_source_registered",
-                scope: "config",
-                message: "source '${r}' is registered and cached but no declaration references it",
-                fix: "skill-manager source remove ${r}",
-                repo: .Some(r.clone()),
-            })
+    if !global_only {
+        for r in registered_vec {
+            if cached_set.contains(r.clone()) && !declared_repos.contains(r.clone()) {
+                problems.push(skill_manager.results.DoctorProblem {
+                    code: "orphan_source_registered",
+                    scope: "config",
+                    severity: "info",
+                    message: "source '${r}' is registered and cached but not referenced by current project or global declarations (other projects may still reference it)",
+                    fix: "No action needed if other projects use it; remove it with 'skill-manager source remove ${r}' only when unused",
+                    repo: .Some(r.clone()),
+                })
+            }
         }
     }
     for r in cached_vec {
@@ -1449,14 +1553,14 @@ pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: s
         }
     }
 
-    if proj_present {
+    if !global_only && proj_present {
         doctor_scope_checks("project", proj_decl, proj_skills_dir, cache_root, mut problems)
     }
-    if global_present && !same_scope {
+    if global_present && (global_only || !same_scope) {
         doctor_scope_checks("global", global_decl, global_skills_dir, cache_root, mut problems)
     }
 
-    if proj_present && global_present {
+    if !global_only && proj_present && global_present {
         let proj_entries: Vec<ScopeRef> = []
         for s in proj_decl.skills {
             proj_entries.push(ScopeRef {
@@ -1489,6 +1593,7 @@ pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: s
     }
 
     for r in cached_vec {
+        let cache_dir = std.path.join(cache_root, r.clone())
         let detached = skill_manager.sources.detached_head(cache_root, r.clone())
         if detached is .Some(is_detached) {
             if is_detached {
@@ -1496,7 +1601,7 @@ pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: s
                     code: "cache_detached_head",
                     scope: "cache",
                     message: "source '${r}' is in detached HEAD state",
-                    fix: "git checkout <branch> or skill-manager source update",
+                    fix: "Run 'git -C ${cache_dir} checkout -' or re-clone the source",
                     repo: .Some(r.clone()),
                 })
             }
@@ -1508,7 +1613,7 @@ pub fn run_doctor(proj_decl_path: str, proj_skills_dir: str, global_decl_path: s
                     code: "cache_dirty",
                     scope: "cache",
                     message: "source '${r}' has uncommitted changes",
-                    fix: "git stash or skill-manager source update",
+                    fix: "Inspect local edits with 'git -C ${cache_dir} status' or save them with 'git -C ${cache_dir} stash'",
                     repo: .Some(r.clone()),
                 })
             }
@@ -1628,6 +1733,9 @@ pub fn run_source_update(repo: Option<str>, global_cfg_path: str, cache_root: st
     if repo is .Some(r) {
         repo_name = r.clone()
     }
+    if has_repo {
+        validate_repo_mapped(repo_name.clone(), "source update")?
+    }
     let global_cfg = load_global_config_mapped(global_cfg_path)?
     let repos: Vec<str> = []
     if has_repo {
@@ -1702,12 +1810,13 @@ pub fn run_source_update(repo: Option<str>, global_cfg_path: str, cache_root: st
     skill_manager.results.SourceUpdateResult { updates: updates }
 }
 
-pub fn run_available_skills(repo: Option<str>, include_all: bool, cache_root: str) -> skill_manager.results.AvailableSkillsResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
+pub fn run_available_skills(repo: Option<str>, include_all: bool, filter: Option<str>, cache_root: str) -> skill_manager.results.AvailableSkillsResult needs { std.sys.Fs } fails { skill_manager.results.AppError } {
     let has_repo: bool = repo.is_some()
     let repo_name: str = ""
     if repo is .Some(r) {
         repo_name = r.clone()
     }
+    let needle_lower: str = if filter is .Some(f) { std.text.ascii_lower_str(f.clone()) } else { "" }
     let skills: Vec<skill_manager.results.AvailableSkillItem> = []
     let repo_filter: Option<str> = .None
     if has_repo {
@@ -1717,6 +1826,9 @@ pub fn run_available_skills(repo: Option<str>, include_all: bool, cache_root: st
         }
         let found = skill_manager.scanner.scan_skills(std.path.join(cache_root, repo_name.clone()), include_all)
         for s in found {
+            if !matches_filter(needle_lower, s.name.clone(), repo_name.clone(), s.path.clone()) {
+                continue
+            }
             skills.push(skill_manager.results.AvailableSkillItem {
                 name: s.name.clone(),
                 repo: repo_name.clone(),
@@ -1729,6 +1841,9 @@ pub fn run_available_skills(repo: Option<str>, include_all: bool, cache_root: st
         for cached_repo in skill_manager.sources.list_cached_repos(cache_root) {
             let found = skill_manager.scanner.scan_skills(std.path.join(cache_root, cached_repo.clone()), include_all)
             for s in found {
+                if !matches_filter(needle_lower, s.name.clone(), cached_repo, s.path.clone()) {
+                    continue
+                }
                 skills.push(skill_manager.results.AvailableSkillItem {
                     name: s.name.clone(),
                     repo: cached_repo.clone(),
@@ -1741,6 +1856,7 @@ pub fn run_available_skills(repo: Option<str>, include_all: bool, cache_root: st
     skill_manager.results.AvailableSkillsResult {
         repo_filter: repo_filter,
         include_all: include_all,
+        filter: filter.clone(),
         skills: skills,
     }
 }

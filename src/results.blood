@@ -23,6 +23,7 @@ pub struct LinkDone {
     pub name: str
     pub action: str
     pub target: Option<str> = .None
+    pub reason: Option<str> = .None
 }
 
 pub struct SyncResult {
@@ -50,6 +51,7 @@ pub struct SkillStatus {
 pub struct ListResult {
     pub scope: str
     pub decl_file: str
+    pub filter: Option<str> = .None
     pub skills: Vec<SkillStatus> = []
     pub source_rows: Vec<SourceRow> = []
     pub warnings: Vec<WarningItem> = []
@@ -110,22 +112,26 @@ pub struct SourceStatus {
 
 pub struct SourceListResult {
     pub sources: Vec<SourceStatus> = []
+    pub warnings: Vec<WarningItem> = []
 }
 
 pub struct SourceAddResult {
     pub action: str
     pub repo: str
     pub commit: str
+    pub warnings: Vec<WarningItem> = []
 }
 
 pub struct SourceRemoveResult {
     pub action: str
     pub repo: str
     pub referenced_scopes: Vec<str> = []
+    pub warnings: Vec<WarningItem> = []
 }
 
 pub struct SourceUpdateResult {
     pub updates: Vec<SourceEnsured> = []
+    pub warnings: Vec<WarningItem> = []
 }
 
 pub struct AvailableSkillItem {
@@ -138,12 +144,15 @@ pub struct AvailableSkillItem {
 pub struct AvailableSkillsResult {
     pub repo_filter: Option<str> = .None
     pub include_all: bool = false
+    pub filter: Option<str> = .None
     pub skills: Vec<AvailableSkillItem> = []
+    pub warnings: Vec<WarningItem> = []
 }
 
 pub struct DoctorProblem {
     pub code: str
     pub scope: str
+    pub severity: str = "error"
     pub message: str
     pub fix: str
     pub name: Option<str> = .None
@@ -153,6 +162,15 @@ pub struct DoctorProblem {
 
 pub struct DoctorResult {
     pub problems: Vec<DoctorProblem> = []
+}
+
+pub fn doctor_has_errors(res: DoctorResult) -> bool {
+    for p in res.problems {
+        if p.severity == "error" {
+            return true
+        }
+    }
+    false
 }
 
 pub fn short_sha(commit: str) -> str {

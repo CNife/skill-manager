@@ -13,7 +13,7 @@
     "invariant.board-plan-validated-before-write": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/skill-board.md": {
-          "content_hash": "004437de6779b0fcf24d04c78bc842873b2f4a98899098d1a6339c59d057de17"
+          "content_hash": "dddf76af6c10fa4b7e3e29510526457c2f3214584076707460d52fc19939cf6b"
         },
         "src/board_tests.blood": {
           "content_hash": "7301158d784883b72d8a122fb1d8aa7797033ec9638b44b7f614b0c614cf6826"
@@ -23,17 +23,17 @@
     "invariant.sync-never-overwrites-external-entries": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/sync-and-links.md": {
-          "content_hash": "412eacc63f9a9821ebfe40a66d7d9f0361a12404ec3a9002eb21391bfae67e7e"
+          "content_hash": "fff04d0f85ac2c6cf2e8d562c70ff0f5e5f592aab24af96cfe5def9f212bd40c"
         },
         "src/links_tests.blood": {
-          "content_hash": "2c6113a708c106eeabbe824cc75fd83271545fcdf8b9aa41dc665973076cca60"
+          "content_hash": "a089e6563572bf3b75d19271277136fb5887979d5f2103a8d7fe0eba7b4a0e74"
         }
       }
     },
     "invariant.unique-single-segment-skill-names": {
       "verifier_files": {
         ".agents/skills/verify-skill-manager/features/enable-and-disable.md": {
-          "content_hash": "114fd3c08692c1da9ad016f1a849977adea862253ec4126f1b9491d70bd0d074"
+          "content_hash": "8d5629cb71f55672f4efb958013ac1b9cb9895caba2f2f197f90ec42691f9f01"
         },
         "src/scanner_tests.blood": {
           "content_hash": "5208e124ebc2bf151fe1b0da8394e1924bae0a553f2279f40d0276ea954afb8e"

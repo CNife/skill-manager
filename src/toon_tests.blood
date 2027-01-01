@@ -227,7 +227,7 @@ test "encode_list fields warnings and sync help" {
     }
     let fields: Vec<str> = ["name", "link", "target", "enabled_globally", "global_conflict"]
     let out: str = encode_list(list, .Some(fields), false)
-    assert out == "scope: project\nsummary: \"2 skills (linked 0, broken 1, external 0, unlinked 1), 0 sources cached\"\nskills[2]{name,link,target,enabled_globally,global_conflict}:\n  beta,broken,/cache/acme/x/skills/beta,false,true\n  gamma,unlinked,\"\",null,false\nwarnings[1]{code,message}:\n  global_config_error,bad global config\nhelp[3]: skill-manager sync,skill-manager doctor,skill-manager enable <owner/repo> <name>"
+    assert out == "scope: project\nsummary: \"2 skills (linked 0, broken 1, external 0, unlinked 1), 0 of 0 sources cached\"\nskills[2]{name,link,target,enabled_globally,global_conflict}:\n  beta,broken,/cache/acme/x/skills/beta,false,true\n  gamma,unlinked,\"\",null,false\nwarnings[1]{code,message}:\n  global_config_error,bad global config\nhelp[3]: skill-manager sync,skill-manager doctor,skill-manager enable <owner/repo> <name>"
     assert !out.contains("bin:")
     assert !out.contains("description:")
     let long_warning: str = std.text.repeat("w", 600)
@@ -242,7 +242,7 @@ test "encode_list fields warnings and sync help" {
     }
     let truncated: str = encode_list(zero_with_warning, .None, false)
     assert truncated.contains("(truncated, 600 chars total)")
-    assert truncated.contains("Run `skill-manager doctor --full` to see full messages")
+    assert truncated.contains("skill-manager list --full")
     assert truncated.contains("skills: 0 skills declared in .skill-manager.json")
     let long_warning_2: str = std.text.repeat("w", 600)
     let warn3: Vec<skill_manager.results.WarningItem> = [
@@ -285,7 +285,7 @@ test "encode_doctor zero truncated and optional columns" {
     }
     let problems: Vec<skill_manager.results.DoctorProblem> = [p1, p2, p3]
     let out: str = encode_doctor(skill_manager.results.DoctorResult { problems }, false)
-    assert out == "summary: \"3 problems (broken_link: 2, unlinked: 1)\"\nproblems[3]{code,scope,message,fix,name,repo,path}:\n  broken_link,project,link broken,skill-manager sync,alpha,acme/x,skills/alpha\n  broken_link,project,link broken 2,skill-manager sync,null,null,null\n  unlinked,project,not linked,skill-manager sync,null,null,null"
+    assert out == "summary: \"3 problems (broken_link: 2, unlinked: 1)\"\nproblems[3]{code,scope,severity,message,fix,name,repo,path}:\n  broken_link,project,error,link broken,skill-manager sync,alpha,acme/x,skills/alpha\n  broken_link,project,error,link broken 2,skill-manager sync,null,null,null\n  unlinked,project,error,not linked,skill-manager sync,null,null,null"
     let long_msg: str = std.text.repeat("x", 600)
     let p4 = skill_manager.results.DoctorProblem {
         code: "cache_dirty",
@@ -538,4 +538,108 @@ test "encode_available_skills zero truncation and help" {
     assert !full_out.contains("truncated")
     assert !full_out.contains("--full")
     assert full_out.contains(std.text.repeat("d", 600))
+}
+
+test "encode_list summary counts cached sources accurately" {
+    let rows: Vec<skill_manager.results.SourceRow> = [
+        skill_manager.results.SourceRow { repo: "acme/x", head8: "aaaaaaaa", status: "cached" },
+        skill_manager.results.SourceRow { repo: "acme/y", head8: "-", status: "missing" },
+    ]
+    let res = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        source_rows: rows,
+    }
+    let out: str = encode_list(res, .None, false)
+    assert out.contains("summary: \"0 skills (linked 0, broken 0, external 0, unlinked 0), 1 of 2 sources cached\"")
+}
+
+test "encode_doctor carries severity per problem" {
+    let problems: Vec<skill_manager.results.DoctorProblem> = [
+        skill_manager.results.DoctorProblem {
+            code: "unmanaged_link",
+            scope: "project",
+            severity: "info",
+            message: "external link",
+            fix: "No action needed",
+            name: .Some("ext"),
+        },
+    ]
+    let out: str = encode_doctor(skill_manager.results.DoctorResult { problems }, false)
+    assert out.contains("problems[1]{code,scope,severity,message,fix,name}:")
+    assert out.contains("  unmanaged_link,project,info,external link,No action needed,ext")
+}
+
+test "encode_sync shows skipped link reasons" {
+    let links: Vec<skill_manager.results.LinkDone> = [
+        skill_manager.results.LinkDone { name: "ext", action: "created", target: .Some("/cache/owner/repo/skills/ext") },
+        skill_manager.results.LinkDone {
+            name: "local",
+            action: "skipped",
+            target: .Some("/cache/owner/repo/skills/local"),
+            reason: .Some("existing directory at .agents/skills/local; move or remove it, then run 'skill-manager sync'"),
+        },
+    ]
+    let res = skill_manager.results.SyncResult { scope: "project", links: links }
+    let out: str = encode_sync(res)
+    assert out.contains("links[2]{name,action,target,reason}:")
+    assert out.contains("  ext,created,/cache/owner/repo/skills/ext,null")
+    assert out.contains("  local,skipped,/cache/owner/repo/skills/local,")
+    assert out.contains("move or remove it, then run 'skill-manager sync'")
+}
+
+test "encode_available_skills preserves all and filter in help" {
+    let long_desc: str = std.text.repeat("d", 600)
+    let items: Vec<skill_manager.results.AvailableSkillItem> = [
+        skill_manager.results.AvailableSkillItem {
+            name: "alpha",
+            repo: "acme/x",
+            path: "skills/alpha",
+            description: long_desc,
+        },
+    ]
+    let fields: Vec<str> = ["name", "repo", "path", "description"]
+    let res = skill_manager.results.AvailableSkillsResult {
+        repo_filter: .Some("acme/x"),
+        include_all: true,
+        filter: .Some("alpha"),
+        skills: items,
+    }
+    let out: str = encode_available_skills(res, .Some(fields), false)
+    assert out.contains("Run `skill-manager source available-skills acme/x --all --filter alpha --fields name,repo,path,description --full` to see full descriptions")
+    let empty_res = skill_manager.results.AvailableSkillsResult {
+        repo_filter: .Some("acme/x"),
+        include_all: false,
+        filter: .Some("zzz"),
+        skills: [],
+    }
+    let empty_out: str = encode_available_skills(empty_res, .None, false)
+    assert empty_out.contains("skill-manager source available-skills acme/x --all --filter zzz")
+}
+
+test "encode_source results append global noop warnings" {
+    let warnings: Vec<skill_manager.results.WarningItem> = [
+        skill_manager.results.WarningItem {
+            code: "global_noop",
+            message: "--global is not needed for 'source list'; sources are always shared",
+        },
+    ]
+    let res = skill_manager.results.SourceListResult { sources: [], warnings: warnings }
+    let out: str = encode_source_list(res, .None)
+    assert out.contains("warnings[1]{code,message}:\n  global_noop,\"--global is not needed for 'source list'; sources are always shared\"")
+    assert out.contains("help[1]: skill-manager source add <owner/repo>")
+}
+
+test "filtered list zero state reports the filter instead of empty declarations" {
+    let res = skill_manager.results.ListResult {
+        scope: "project",
+        decl_file: ".skill-manager.json",
+        filter: .Some("zzz"),
+        skills: [],
+    }
+    let out: str = encode_list(res, .None, false)
+    assert out.contains("skills: 0 skills match filter 'zzz' in .skill-manager.json")
+    assert out.contains("help[1]: skill-manager list")
+    assert !out.contains("source available-skills")
+    assert !out.contains("0 skills declared")
 }

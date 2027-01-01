@@ -11,6 +11,7 @@
 - `board-escape-and-cancel` 过滤词非空时按 `Esc` 仅清空过滤；过滤词为空时按 `Esc` 或 `Ctrl-C` 取消并退出码 `1`，不修改磁盘。
 - `board-all-flag` `skill-manager --all` 将隐藏与内部技能纳入看板。
 - `cli-flag-reject` 未知旗标、`--json` 与错位的 `--all` 在非 TTY 下退出码 `2` 并输出 `code: usage_error`。
+- `cli-help-discovery` 根 `--help` 直接展开 `source` 五个子命令并标注 `--global` 作用域；`source add --help` 文档化源格式、缓存布局、根目录 `SKILL.md`（path `.`）与目录软链语义；`--help` 不掩盖未知旗标等非法组合。
 - `version-fast-path` `-v`、`-V`、`--version` 作为唯一参数时退出码 `0` 并输出 `skill-manager <version>`。
 
 ## How to get to it (user POV)
@@ -43,4 +44,5 @@ Preconditions:
 - 当缓存为空且当前作用域无任何声明时，TTY 下裸运行 `skill-manager` 直接报 `No cached repos found`（退出码 `1`），不会进入交互界面；非 TTY stdout 则输出 AXI Home View（退出码 `0`）。
 - `--all` 挂在根命令时只允许用于裸 `skill-manager`（看板）；运行 `skill-manager --all list` 会报退出码 `2` 的 `usage_error`。
 - `--json` 不再兼容，任何命令传入都会以退出码 `2` 与 `usage_error` 拒绝并提示非 TTY stdout 直接输出 TOON。
+- 根 `--help` 直接列出 `source list` / `add` / `remove` / `update` / `available-skills` 与作用域说明，并要求非法旗标组合优先报 `usage_error` 而不是被 `--help` 短路。
 - 看板仅能修改声明与为新启用项补建链接；如果某已声明项在看板中显示 `link broken` 或 `not linked`，保持勾选并按 `Enter` 不会重新链接，须运行 `skill-manager sync` 修复。

@@ -393,7 +393,9 @@ pub fn source_outcome(s: skill_manager.results.SourceEnsured) -> Outcome {
 }
 
 pub fn link_outcome(l: skill_manager.results.LinkDone, cwd: str, home: str) -> Outcome {
-    let detail: str = if l.target is .Some(target) {
+    let detail: str = if l.reason is .Some(reason) {
+        reason.clone()
+    } else if l.target is .Some(target) {
         skill_manager.paths.display_path(target, cwd, home)
     } else {
         ""
@@ -429,6 +431,9 @@ pub fn format_sync(
 }
 
 pub fn format_list(res: skill_manager.results.ListResult, color: bool, width: u64) -> str {
+    if res.skills.is_empty() && res.filter is .Some(f) {
+        return "No skills match filter '${f}'.\n"
+    }
     if res.skills.is_empty() && res.source_rows.is_empty() {
         return "${NO_SKILLS}\n"
     }
@@ -685,17 +690,19 @@ pub fn format_doctor(
             let rows: Vec<Vec<Cell>> = []
             for p in group.problems {
                 let row: Vec<Cell> = []
+                row.push(plain_cell(p.severity))
                 row.push(plain_cell(p.scope))
                 row.push(plain_cell(p.message))
                 row.push(plain_cell(p.fix))
                 rows.push(row)
             }
-            let columns: Vec<str> = ["scope", "detail", "fix"]
+            let columns: Vec<str> = ["severity", "scope", "detail", "fix"]
             out.push(render_section(title, columns, rows, "", color, width))
         } else {
             let rows: Vec<Vec<Cell>> = []
             for p in group.problems {
                 let row: Vec<Cell> = []
+                row.push(plain_cell(p.severity))
                 row.push(plain_cell(p.scope))
                 row.push(plain_cell(p.message))
                 rows.push(row)
@@ -707,7 +714,7 @@ pub fn format_doctor(
                 s.push(fixes[0])
                 s
             }
-            let columns: Vec<str> = ["scope", "detail"]
+            let columns: Vec<str> = ["severity", "scope", "detail"]
             out.push(render_section(title, columns, rows, note, color, width))
         }
     }

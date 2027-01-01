@@ -164,6 +164,7 @@ pub fn encode_doctor(res: skill_manager.results.DoctorResult, full: bool) -> str
         let row: Vec<(str, ToonValue)> = []
         row.push(("code", ToonValue.Str(p.code.clone())))
         row.push(("scope", ToonValue.Str(p.scope.clone())))
+        row.push(("severity", ToonValue.Str(p.severity.clone())))
         let (msg, was_trunc): (str, bool) = truncate_text(p.message, 500, full)
         if was_trunc {
             any_truncated = true
@@ -222,6 +223,7 @@ pub fn encode_source_list(res: skill_manager.results.SourceListResult, fields: O
         add_help(mut help, "skill-manager source update")
         add_help(mut help, "skill-manager source available-skills")
     }
+    append_warnings(mut entries, res.warnings)
     if !help.is_empty() {
         entries.push(("help", strings_value(help)))
     }
@@ -240,6 +242,7 @@ pub fn encode_source_add(res: skill_manager.results.SourceAddResult) -> str {
         "${res.action}: ${res.repo} at $short"
     }
     entries.push(("summary", ToonValue.Str(summary)))
+    append_warnings(mut entries, res.warnings)
     let help: Vec<str> = []
     add_help(mut help, "skill-manager source available-skills <owner/repo>")
     entries.push(("help", strings_value(help)))
@@ -260,6 +263,7 @@ pub fn encode_source_remove(res: skill_manager.results.SourceRemoveResult) -> st
         "removed ${res.repo}; still referenced by $scopes"
     }
     entries.push(("summary", ToonValue.Str(summary)))
+    append_warnings(mut entries, res.warnings)
     if !res.referenced_scopes.is_empty() {
         let help: Vec<str> = []
         add_help(mut help, "skill-manager source add <owner/repo>")
@@ -274,6 +278,7 @@ pub fn encode_source_update(res: skill_manager.results.SourceUpdateResult) -> st
     entries.push(("summary", ToonValue.Str(source_update_summary(res))))
     if res.updates.is_empty() {
         entries.push(("updates", ToonValue.Str("0 sources registered")))
+        append_warnings(mut entries, res.warnings)
         let help: Vec<str> = []
         add_help(mut help, "skill-manager source add <owner/repo>")
         entries.push(("help", strings_value(help)))
@@ -292,6 +297,7 @@ pub fn encode_source_update(res: skill_manager.results.SourceUpdateResult) -> st
         rows.push(ToonValue.Object(row))
     }
     entries.push(("updates", ToonValue.Array(rows)))
+    append_warnings(mut entries, res.warnings)
     if source_update_changed(res.updates) {
         let help: Vec<str> = []
         add_help(mut help, "skill-manager doctor")
@@ -333,26 +339,24 @@ pub fn encode_available_skills(res: skill_manager.results.AvailableSkillsResult,
     }
     let help: Vec<str> = []
     if show_description && any_truncated {
-        let base: str = match res.repo_filter {
-            .Some(r) => "skill-manager source available-skills $r",
-            .None => "skill-manager source available-skills",
-        }
+        let base: str = available_command(res.repo_filter.clone(), res.include_all, res.filter.clone())
         let hint: str = "Run `$base --fields name,repo,path,description --full` to see full descriptions"
         add_help(mut help, hint)
     }
     if res.skills.is_empty() {
         add_help(mut help, "skill-manager source add <owner/repo>")
         if res.repo_filter is .Some(r) && !res.include_all {
-            let cmd: str = "skill-manager source available-skills $r --all"
+            let cmd: str = available_command(.Some(r.clone()), true, res.filter.clone())
             add_help(mut help, cmd)
         }
     } else {
         add_help(mut help, "skill-manager enable <owner/repo> <name>")
         if res.repo_filter is .Some(r) && !res.include_all {
-            let cmd: str = "skill-manager source available-skills $r --all"
+            let cmd: str = available_command(.Some(r.clone()), true, res.filter.clone())
             add_help(mut help, cmd)
         }
     }
+    append_warnings(mut entries, res.warnings)
     if !help.is_empty() {
         entries.push(("help", strings_value(help)))
     }
@@ -881,6 +885,35 @@ priv fn strings_value(items: Vec<str>) -> ToonValue {
     ToonValue.Array(vals)
 }
 
+priv fn append_warnings(mut entries: Vec<(str, ToonValue)>, warnings: Vec<skill_manager.results.WarningItem>) {
+    let (warn_rows, _truncated): (Vec<ToonValue>, bool) = build_warnings_rows(warnings, true)
+    if !warn_rows.is_empty() {
+        entries.push(("warnings", ToonValue.Array(warn_rows)))
+    }
+}
+
+priv fn available_command(repo_filter: Option<str>, include_all: bool, filter: Option<str>) -> str {
+    let cmd: str = "skill-manager source available-skills"
+    if repo_filter is .Some(r) {
+        cmd.push(" ")
+        cmd.push(r.clone())
+    }
+    if include_all {
+        cmd.push(" --all")
+    }
+    if filter is .Some(f) {
+        cmd.push(" --filter ")
+        if f.contains(" ") {
+            cmd.push("\"")
+            cmd.push(f.clone())
+            cmd.push("\"")
+        } else {
+            cmd.push(f.clone())
+        }
+    }
+    cmd
+}
+
 priv fn opt_str_value(o: Option<str>) -> ToonValue {
     if o is .Some(s) {
         ToonValue.Str(s.clone())
@@ -992,8 +1025,14 @@ priv fn list_summary(res: skill_manager.results.ListResult) -> str {
     let total: u64 = res.skills.len()
     let (linked, broken, external, unlinked): (u64, u64, u64, u64) = link_counts(res.skills)
     let head: str = count_label(total, "skill")
-    let cached: str = count_label(res.source_rows.len(), "source")
-    "$head (linked $linked, broken $broken, external $external, unlinked $unlinked), $cached cached"
+    let source_total: u64 = res.source_rows.len()
+    let cached: u64 = 0
+    for row in res.source_rows {
+        if row.status == "cached" {
+            cached += 1
+        }
+    }
+    "$head (linked $linked, broken $broken, external $external, unlinked $unlinked), $cached of $source_total sources cached"
 }
 
 priv fn home_summary(res: skill_manager.results.HomeResult) -> str {
@@ -1007,6 +1046,9 @@ priv fn home_summary(res: skill_manager.results.HomeResult) -> str {
 
 priv fn skills_table_or_zero(list: skill_manager.results.ListResult, selected: Vec<str>) -> ToonValue {
     if list.skills.is_empty() {
+        if list.filter is .Some(f) {
+            return ToonValue.Str("0 skills match filter '${f}' in ${list.decl_file}")
+        }
         return ToonValue.Str("0 skills declared in ${list.decl_file}")
     }
     let rows: Vec<ToonValue> = []
@@ -1053,10 +1095,14 @@ priv fn build_warnings_rows(warnings: Vec<skill_manager.results.WarningItem>, fu
 priv fn list_help(res: skill_manager.results.ListResult, warnings_truncated: bool) -> Vec<str> {
     let help: Vec<str> = []
     if warnings_truncated {
-        add_help(mut help, "Run `skill-manager doctor --full` to see full messages")
+        add_help(mut help, scope_cmd(res.scope, "list --full"))
     }
     let total: u64 = res.skills.len()
     if total == 0 {
+        if res.filter is .Some(_) {
+            add_help(mut help, scope_cmd(res.scope, "list"))
+            return help
+        }
         add_help(mut help, scope_cmd(res.scope, "source available-skills"))
         add_help(mut help, scope_cmd(res.scope, "enable <owner/repo> <name>"))
         return help
@@ -1203,9 +1249,13 @@ priv fn sync_entries(res: skill_manager.results.SyncResult, include_scope: bool)
         entries.push(("links", ToonValue.Str("0 links")))
     } else {
         let has_target: bool = false
+        let has_reason: bool = false
         for l in res.links {
             if l.target.is_some() {
                 has_target = true
+            }
+            if l.reason.is_some() {
+                has_reason = true
             }
         }
         let rows: Vec<ToonValue> = []
@@ -1215,6 +1265,9 @@ priv fn sync_entries(res: skill_manager.results.SyncResult, include_scope: bool)
             row.push(("action", ToonValue.Str(l.action.clone())))
             if has_target {
                 row.push(("target", opt_str_value(l.target)))
+            }
+            if has_reason {
+                row.push(("reason", opt_str_value(l.reason)))
             }
             rows.push(ToonValue.Object(row))
         }

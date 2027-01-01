@@ -6,7 +6,7 @@ import ael.ref as ref
 
 main = ael.Component("main") {
     title = "Entrypoint & Command Dispatcher"
-    statement = "Blood main entry: version fast path, TTY/TOON track selection, scope resolution, command dispatch, Skill Board launch, and structured error emission."
+    statement = "Blood main entry: version fast path, TTY/TOON track selection, scope resolution, command dispatch, Skill Board launch, source --global warning emission, doctor --strict exit gating, and structured error emission."
     uses = [
         ael.Use(ref.component("cli_parse")) { purpose = "Parse argv, help requests, and the version fast path" }
         ael.Use(ref.component("commands")) { purpose = "Run sync, list, enable, disable, doctor, source, and Home View use cases" }
@@ -25,7 +25,7 @@ main = ael.Component("main") {
 
 cli_parse = ael.Component("cli_parse") {
     title = "CLI Argument Parser & Help"
-    statement = "Strict argv parser for root, sync, list, doctor, enable, disable, and source subcommands with per-command help, flag whitelists, --fields validation, and --version fast-path detection."
+    statement = "Strict argv parser for root, sync, list, doctor, enable, disable, and source subcommands with per-command help, flag whitelists (--fields, --filter, --strict), --fields validation, illegal-flag validation before help, and --version fast-path detection."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Return structured usage errors with exit code 2" }
     ]
@@ -43,7 +43,7 @@ cli_parse = ael.Component("cli_parse") {
 
 commands = ael.Component("commands") {
     title = "Application Command Use Cases"
-    statement = "Orchestrates sync, list, enable, disable, doctor, source management, Home View, and Skill Board build/commit across config, sources, scanner, links, board, paths, and render progress seams."
+    statement = "Orchestrates sync, list (with --filter), enable (with selective --all hints), disable, doctor (severity-graded problems, --global scope, --strict), source management, Home View, and Skill Board build/commit across config, sources, scanner, links, board, paths, and render progress seams."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Read and atomically persist declarations and global config" }
         ael.Use(ref.component("paths")) { purpose = "Resolve scope directories and display paths" }
@@ -139,7 +139,7 @@ scanner = ael.Component("scanner") {
 
 links = ael.Component("links") {
     title = "Skill Symlink Manager"
-    statement = "Creates, retargets, inspects, and prunes managed .agents/skills/<name> symlinks pointing into the source cache while preserving external symlinks and real entries."
+    statement = "Creates, retargets, inspects, and prunes managed .agents/skills/<name> symlinks pointing into the source cache while preserving external symlinks and real entries and reporting skip reasons (existing directory or external symlink target)."
     uses = [
         ael.Use(ref.component("config")) { purpose = "Inspect declared skill names and target source paths" }
         ael.Use(ref.component("paths")) { purpose = "Join skills roots and symlink targets" }
@@ -198,7 +198,7 @@ results = ael.Component("results") {
 
 toon = ael.Component("toon") {
     title = "TOON Encoder for Non-TTY Output"
-    statement = "Encodes structured results and errors as Token-Oriented Object Notation with minimal default fields, precomputed summaries, content truncation, definitive zero states, and executable help suggestions."
+    statement = "Encodes structured results and errors as Token-Oriented Object Notation with minimal default fields, precomputed summaries (including accurate cached-source counts), content truncation with scope-aware and invocation-preserving help, doctor severity columns, source warnings, skipped-link reasons, definitive zero states, and executable help suggestions."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Encode typed command results and application errors" }
     ]
@@ -221,7 +221,7 @@ style = ael.Component("style") {
 
 render = ael.Component("render") {
     title = "TTY Human Renderer"
-    statement = "Renders structured results into TTY human output: sectioned rounded tables, colored status words, CJK-aware wrapping, progress lines, NO_COLOR handling, and doctor grouping."
+    statement = "Renders structured results into TTY human output: sectioned rounded tables, colored status words, CJK-aware wrapping, progress lines, NO_COLOR handling, skipped-link reasons in link outcomes, and doctor grouping with severity columns."
     uses = [
         ael.Use(ref.component("results")) { purpose = "Format typed command result DTOs for stdout" }
         ael.Use(ref.component("paths")) { purpose = "Abbreviate display paths relative to cwd or home" }
@@ -443,6 +443,13 @@ dec_axi_toon = ael.Decision("axi-toon-non-tty-and-home-view") {
     governs = [ref.component("toon"), ref.component("results"), ref.component("main"), ref.component("commands"), ref.component("render")]
 }
 
+dec_doctor_severity = ael.Decision("doctor-severity-and-strict-exit") {
+    title = "Doctor grades problems as error or info and gates exit codes behind --strict"
+    statement = "doctor attaches severity error or info to every problem: undeclared symlinks pointing outside the source cache (unmanaged_link) and orphan_source_registered are info, while other findings remain error. doctor exits 0 by default and --strict exits 1 only when an error-severity problem is present; --global checks only the global declaration, config, and cache."
+    rationale = "Separates actionable breakage from benign external links and cross-project sources so agent scripts have a deterministic gate without breaking read-only diagnostic exit expectations, and avoids scanning unrelated project files during global checks."
+    governs = [ref.component("cli_parse"), ref.component("commands"), ref.component("results"), ref.component("toon"), ref.component("render"), ref.component("main")]
+}
+
 dec_skill_board = ael.Decision("skill-board") {
     title = "Single interactive Skill Board replaces separate enable/disable pickers"
     statement = "Bare skill-manager in a TTY opens the unified Skill Board; checked state is normalized into an atomic BoardPlan validated before any disk write. Non-TTY bare invocation returns Home View instead. enable and disable are batch commands only; their interactive pickers are removed and no-argument calls fail with a migration hint."
@@ -459,7 +466,7 @@ dec_skill_board = ael.Decision("skill-board") {
 
 inv_sync_non_destructive = ael.Invariant("sync-never-overwrites-external-entries") {
     title = "Sync preserves external symlinks and non-symlink entries"
-    statement = "sync and link creation reconcile symlinks pointing inside the source cache (updating retargeted links and pruning undeclared managed links) while never deleting or overwriting external symlinks or real directories or files in .agents/skills/."
+    statement = "sync and link creation reconcile symlinks pointing inside the source cache (updating retargeted links and pruning undeclared managed links) while never deleting or overwriting external symlinks or real directories or files in .agents/skills/, and skipped collisions report a reason naming the existing entry or external target."
     category = "safety"
     scope = [ref.component("links"), ref.component("commands")]
 }

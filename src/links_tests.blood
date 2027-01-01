@@ -89,6 +89,8 @@ test "ensure_link skips an external symlink" {
         let skill = skill_manager.config.SkillRef { name: "demo", repo: "owner/repo", path: "skills/demo" }
         let result = ensure_link(skill, cache_root, skills_dir)?
         assert result.action == "skipped"
+        assert result.reason.contains("external symlink points to")
+        assert result.reason.contains(external_dir)
         assert is_symlink(link)
         assert link_points_to(link, external_dir)
         assert !link_points_to(link, skill_dir)
@@ -111,6 +113,7 @@ test "ensure_link skips a real directory" {
         let skill = skill_manager.config.SkillRef { name: "demo", repo: "owner/repo", path: "skills/demo" }
         let result = ensure_link(skill, cache_root, skills_dir)?
         assert result.action == "skipped"
+        assert result.reason.contains("existing directory at")
         assert !is_symlink(real_dir)
         assert path_is_dir(real_dir)
         let (status, _) = link_status(skill, cache_root, skills_dir)

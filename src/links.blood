@@ -8,6 +8,7 @@ pub struct LinkResult {
     pub name: str
     pub action: str
     pub target: str
+    pub reason: str = ""
 }
 
 priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -87,6 +88,18 @@ pub fn link_points_to(link: str, target: str) -> bool needs { std.sys.Fs } {
     link_resolved_points_to(link, skill_manager.paths.resolve_best_effort(target))
 }
 
+priv fn link_target_display(link: str) -> str needs { std.sys.Fs } {
+    let resolved: Option<str> = try {
+        .Some(resolve_link_target(link.clone())?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if resolved is .Some(actual) {
+        return actual.clone()
+    }
+    "<unreadable target>"
+}
+
 pub fn is_managed_link(link: str, cache_root: str) -> bool needs { std.sys.Fs } {
     if !is_symlink(link) {
         return false
@@ -156,10 +169,22 @@ pub fn ensure_link(skill: skill_manager.config.SkillRef, cache_root: str, skills
             }
             return LinkResult { name: skill.name.clone(), action: "updated", target: target.clone() }
         }
-        return LinkResult { name: skill.name.clone(), action: "skipped", target: target.clone() }
+        let actual = link_target_display(link.clone())
+        return LinkResult {
+            name: skill.name.clone(),
+            action: "skipped",
+            target: target.clone(),
+            reason: "external symlink points to $actual",
+        }
     }
     if path_exists(link) {
-        return LinkResult { name: skill.name.clone(), action: "skipped", target: target.clone() }
+        let kind: str = if path_is_dir(link.clone()) { "directory" } else { "file" }
+        return LinkResult {
+            name: skill.name.clone(),
+            action: "skipped",
+            target: target.clone(),
+            reason: "existing $kind at $link",
+        }
     }
     try {
         std.sys.Fs.make_dir_all(skills_dir)?
