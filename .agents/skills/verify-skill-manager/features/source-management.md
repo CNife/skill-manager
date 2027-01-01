@@ -1,13 +1,15 @@
 # Source management
 
-源仓库管理让用户把远端 Git 仓库注册并稀疏克隆到共享缓存、按默认或 `--all` 规则发现可用技能、拉取上游新增提交并更新切片，以及移除不再需要的源仓库。
+源仓库管理让用户把远端 Git 仓库注册并稀疏克隆到共享缓存、按默认或 `--all` / `--filter` 规则发现可用技能、拉取上游新增提交并更新切片，以及移除不再需要的源仓库；`source` 子命令接受 `--global` 作为 no-op 并给出提示。
 
 ## Sub-features
 
 - `source-add-sparse` 克隆含多技能的仓库并仅物化技能目录与根文件，排除非技能目录。
 - `source-add-root-full` 克隆根目录含 `SKILL.md` 的仓库并物化整棵树（含技能资产目录）。
 - `source-list` 在非 TTY TOON 轨列出已注册源的 `repo`、40 位 `commit` 与 `cached`（默认不含 `url`，可用 `--fields` 选择），在 Human TTY 轨渲染 8 位 `HEAD`、`cached`/`missing` 状态与 `url` 表格。
-- `source-available-filter` 默认跳过点目录和 `metadata.internal: true` 技能，`--all` 放宽发现。
+- `source-available-filter` 默认跳过点目录和 `metadata.internal: true` 技能，`--all` 放宽发现，`--filter <substr>` 大小写不敏感匹配 `name`/`repo`/`path`。
+- `source-global-noop` `source list|add|remove|update|available-skills` 接受 `--global` 作为无害 no-op，并在非 TTY `warnings` 与 TTY stderr 输出提示。
+- `source-invalid-repo-usage` 非法 `<owner/repo>` 参数以 `usage_error` 退出码 `2` 拒绝，不再归为 `config_error`。
 - `source-update-upstream` 从上游拉取新提交，更新 `config.json` HEAD 并将新技能目录加入稀疏切片。
 - `source-remove` 删除缓存与全局配置记录，在仍被声明引用时输出告警。
 - `source-github-live` 在 `--mode github` 下通过真实 HTTPS 匿名克隆 `CNife/skill-manager`，并核验稀疏工作树包含 `.agents/skills/verify-skill-manager/SKILL.md` 且排除 `src/`。
@@ -16,7 +18,7 @@
 
 - 在终端运行 `skill-manager source add <owner/repo>`。
 - 在终端运行 `skill-manager source list`。
-- 在终端运行 `skill-manager source available-skills [owner/repo] [--all]`。
+- 在终端运行 `skill-manager source available-skills [owner/repo] [--all] [--filter <substr>]`。
 - 在终端运行 `skill-manager source update [owner/repo]`。
 - 在终端运行 `skill-manager source remove <owner/repo>`。
 
@@ -38,9 +40,13 @@ Preconditions:
 
 ## Gotchas
 
+- 运行 `"$H" cli -- source list --global` 退出码 `0`，TOON 含 `warnings[1]{code,message}:` 与 `global_noop` 文案 `--global is not needed for 'source list'; sources are always shared`；TTY 轨在 stderr 输出同等提示。
+- `source add not-a-repo` 与 `source available-skills not-a-repo` 退出码 `2`，TOON `code: usage_error`。
+
 - `offline` 模式的 `acme/*` 通过沙箱 `$HOME/.gitconfig` 的 `insteadOf` 指向本地 `file://` bare 仓库，跳过 DNS/TLS 与 GitHub HTTPS 协商；只跑完 offline 路径不能把 `source-github-live` 标为已验证。
 - `source-github-live` 依赖外网访问 GitHub；`--mode github` 实例不可使用 `push-upstream` 或 `reset --reseed`，验证结束后必须执行 `"$H" cleanup`。
 - 稀疏切片在磁盘上故意保留 `.hidden/secret` 与 `skills/internal-tool`（物化集合不做隐藏/内部过滤），过滤只发生在 `available-skills` 与 `enable` 的扫描层。
 - `source list` 的 TOON 默认字段为 `repo,commit,cached`，不含 `url`；`url` 值因含 `:` 在 TOON 中带双引号，可通过 `--fields repo,url` 或 `--fields repo,commit,url` 显式选择。
 - 若使用 `push-upstream` 修改了本地上游仓库，下一条依赖初始 commit 的验证前必须运行 `"$H" reset --reseed`。
 - 对仍被项目或全局声明引用的源运行 `source remove` 在 Human TTY 轨会在 stderr 打印 `Warning: source '<repo>' is still referenced by <scope> declarations`，但不会自动删除声明文件；此时 `list` 与 `doctor` 会暴露缺失缓存与未注册源。
+- `source available-skills --filter read` 只返回 name/repo/path 命中 `read` 的行；截断描述 help 与 `--all` 建议会保留原始 `--all` / `--filter` 参数。

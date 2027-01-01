@@ -28,6 +28,13 @@ priv fn emit_warnings(warnings: Vec<skill_manager.results.WarningItem>, color: b
     }
 }
 
+priv fn global_noop_warning(sub: str) -> skill_manager.results.WarningItem {
+    skill_manager.results.WarningItem {
+        code: "global_noop",
+        message: "--global is not needed for 'source $sub'; sources are always shared",
+    }
+}
+
 priv fn emit_error(err: skill_manager.results.AppError, tty_out: bool, color: bool) -> u8 needs { std.sys.Stdio } {
     if tty_out {
         skill_manager.render.write_stderr(skill_manager.render.format_error(err.message, color))
@@ -211,7 +218,7 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.List { global_scope, fields, full } => {
+        skill_manager.cli_parse.ParsedCommand.List { global_scope, fields, full, filter } => {
             let env = resolve_scope(global_scope)
             let res = skill_manager.commands.run_list(
                 env.decl_path,
@@ -219,6 +226,7 @@ priv fn dispatch(
                 env.global_cfg_path,
                 env.cache_root,
                 env.scope,
+                filter,
                 env.global_decl_path,
             )?
             if tty_out {
@@ -231,8 +239,8 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.Doctor { full } => {
-            let env = resolve_scope(false)
+        skill_manager.cli_parse.ParsedCommand.Doctor { global_scope, full, strict } => {
+            let env = resolve_scope(global_scope)
             let res = skill_manager.commands.run_doctor(
                 env.proj_decl_path,
                 env.proj_skills_dir,
@@ -240,7 +248,13 @@ priv fn dispatch(
                 env.global_skills_dir,
                 env.global_cfg_path,
                 env.cache_root,
+                global_scope,
             )
+            let exit_code: u8 = if strict && skill_manager.results.doctor_has_errors(res.clone()) {
+                1u8
+            } else {
+                0u8
+            }
             if tty_out {
                 skill_manager.render.write_stdout(
                     skill_manager.render.format_doctor(res, color, width)
@@ -248,7 +262,7 @@ priv fn dispatch(
             } else {
                 emit_line(skill_manager.toon.encode_doctor(res, full))
             }
-            0u8
+            exit_code
         }
         skill_manager.cli_parse.ParsedCommand.Enable { global_scope, include_all, repo, names } => {
             let env = resolve_scope(global_scope)
@@ -298,13 +312,17 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.SourceList { fields } => {
+        skill_manager.cli_parse.ParsedCommand.SourceList { global_flag, fields } => {
             let env = resolve_scope(false)
             let res = skill_manager.commands.run_source_list(
                 env.global_cfg_path,
                 env.cache_root,
             )?
+            if global_flag {
+                res.warnings.push(global_noop_warning("list"))
+            }
             if tty_out {
+                emit_warnings(res.warnings, color)
                 skill_manager.render.write_stdout(
                     skill_manager.render.format_source_list(res, color, width)
                 )
@@ -313,7 +331,7 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.SourceAdd { repo } => {
+        skill_manager.cli_parse.ParsedCommand.SourceAdd { repo, global_flag } => {
             let env = resolve_scope(false)
             let progress = skill_manager.render.Progress.new(tty_out, color)
             let res = skill_manager.commands.run_source_add(
@@ -322,7 +340,11 @@ priv fn dispatch(
                 env.cache_root,
                 mut progress,
             )?
+            if global_flag {
+                res.warnings.push(global_noop_warning("add"))
+            }
             if tty_out {
+                emit_warnings(res.warnings, color)
                 skill_manager.render.write_stdout(
                     skill_manager.render.format_source_add(res, color)
                 )
@@ -331,7 +353,7 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.SourceRemove { repo } => {
+        skill_manager.cli_parse.ParsedCommand.SourceRemove { repo, global_flag } => {
             let env = resolve_scope(false)
             let res = skill_manager.commands.run_source_remove(
                 repo,
@@ -340,7 +362,11 @@ priv fn dispatch(
                 env.global_cfg_path,
                 env.cache_root,
             )?
+            if global_flag {
+                res.warnings.push(global_noop_warning("remove"))
+            }
             if tty_out {
+                emit_warnings(res.warnings, color)
                 if !res.referenced_scopes.is_empty() {
                     let scopes: str = std.text.join(res.referenced_scopes, ", ")
                     skill_manager.render.write_stderr(
@@ -358,7 +384,7 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.SourceUpdate { repo } => {
+        skill_manager.cli_parse.ParsedCommand.SourceUpdate { repo, global_flag } => {
             let env = resolve_scope(false)
             let progress = skill_manager.render.Progress.new(tty_out, color)
             let res = skill_manager.commands.run_source_update(
@@ -367,7 +393,11 @@ priv fn dispatch(
                 env.cache_root,
                 mut progress,
             )?
+            if global_flag {
+                res.warnings.push(global_noop_warning("update"))
+            }
             if tty_out {
+                emit_warnings(res.warnings, color)
                 if res.updates.is_empty() {
                     skill_manager.render.write_stdout(
                         skill_manager.render.format_source_update(res, color)
@@ -378,14 +408,19 @@ priv fn dispatch(
             }
             0u8
         }
-        skill_manager.cli_parse.ParsedCommand.SourceAvailableSkills { repo, include_all, fields, full } => {
+        skill_manager.cli_parse.ParsedCommand.SourceAvailableSkills { repo, include_all, fields, full, global_flag, filter } => {
             let env = resolve_scope(false)
             let res = skill_manager.commands.run_available_skills(
                 repo,
                 include_all,
+                filter,
                 env.cache_root,
             )?
+            if global_flag {
+                res.warnings.push(global_noop_warning("available-skills"))
+            }
             if tty_out {
+                emit_warnings(res.warnings, color)
                 skill_manager.render.write_stdout(
                     skill_manager.render.format_available_skills(res, color, width)
                 )

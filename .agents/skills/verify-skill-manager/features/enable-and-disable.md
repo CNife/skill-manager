@@ -7,7 +7,7 @@
 - `enable-batch-autoclone` `enable <repo> <name>...` 自动克隆未缓存源、写入声明并创建链接，但不拉取已缓存源。
 - `enable-batch-atomic-fail` 批次中任一技能不存在或同名冲突时，退出码 `1` 且不修改声明文件。
 - `enable-name-resolution` 无 repo 参数按名称跨缓存解析；同名单源唯一命中可启用，跨源歧义退出码 `1` 并列出候选。
-- `enable-repoless-and-all` `--all` 允许启用隐藏或内部技能。
+- `enable-repoless-and-all` `--all` 允许启用隐藏或内部技能；未传 `--all` 时仅当启用 `--all` 扫描确实命中同名隐藏或内部技能才追加 `--all` 提示。
 - `disable-batch-lenient` `disable <name>...` 清理已启用项并把未启用项记为 `not_enabled`（退出码 `0`）。
 - `enable-disable-no-args-usage` 无参 `enable` 与 `disable` 在非 TTY 与 TTY 下均以退出码 `2` 拒绝，非 TTY TOON 携带 `code: usage_error` 与批处理参数、Skill Board 引导 `help` 行。
 
@@ -37,7 +37,7 @@ Preconditions:
 
 - `enable <repo> <name>` 克隆了新源后，即使批次校验失败（例如技能名拼错），新克隆的源仍保留并注册在 `config.json` 中（刻意避免留下孤立缓存），但 `.skill-manager.json` 不会被写入。
 - `enable` 对已缓存源永远不执行 `git pull`，即使上游已推新提交也不会自动拉取；要看到上游新技能须先执行 `source update`（或对已被声明引用的源执行 `sync`）。
-- 任何技能未找到时，若未传 `--all`，错误末尾都会追加 `(hint: use --all to include hidden or internal skills)`，即使该技能并非隐藏或内部项。
+- 未传 `--all` 时，只有启用 `--all` 扫描确实命中同名隐藏或内部技能，错误末尾才追加 `(hint: use --all to include hidden or internal skills)`；普通不存在的技能名不再附加该提示。
 - 无参 `enable` / `disable` 不再进入交互 picker，解析阶段直接返回 `usage_error`（退出码 `2`）；交互式管理只能通过 TTY 下的 Skill Board 完成。
 - Human TTY 轨的错误输出只渲染 `✗  Error: <message>`，不重复打印 TOON `help[...]` 行；批处理语法与 Skill Board 引导的完整 `help` 断言在非 TTY TOON 输出中检查。
 - 本配方使用了 `push-upstream`，下一条功能前须运行 `"$H" reset --reseed`。
