@@ -15,7 +15,8 @@
 
 - TOON / Human TTY / Skill Board 输出或行为不一致。
 - 错误边界遗漏，或修复未覆盖目标场景。
-- CLI 行为变化漏更 `README.md`、`GLOSSARY.md`、`.ael/system.k` 或 `verify-skill-manager/features/`。
+- CLI 行为变化漏更 `GLOSSARY.md`、`.ael/system.k` 或 `verify-skill-manager/features/`。
+- 人读文档（`README.md`、`LICENSE`）与代码/agent 文档混在同一 PR；`README.md` 必须单独开人读文档 PR 更新。
 
 ### Nit：可选
 

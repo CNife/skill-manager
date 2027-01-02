@@ -12,6 +12,7 @@ description: 仓库机械守卫检查项、Git Hooks 与 Agent 前置拦截规�
 
 - 全量：`python3 scripts/repo-lint.py`（纳入 `just check` 与 CI）。
 - 暂存：`python3 scripts/repo-lint.py --staged`（由 `.githooks/pre-commit` 调用）。
+- 基线：`python3 scripts/repo-lint.py --base <ref>`（CI 的 PR 专属步骤校验 `<ref>...HEAD`）。
 - 每条报错格式为 `path:line: [rule] 说明` 加 `fix:` 可执行修复命令。
 
 检查项：
@@ -29,11 +30,13 @@ description: 仓库机械守卫检查项、Git Hooks 与 Agent 前置拦截规�
 | `no-compat-markers` | 拦截新增 `TODO`、`FIXME`、`HACK` 与旧 Python 工具链引用：`pyproject.toml`、`uv run`、`pytest`、`e2e-happy-path`、`skill-manager-e2e-fixture` | `AGENTS.md`、`REVIEW.md`、本文件与 `scripts/repo-lint.py` 自身 |
 | `secret-and-unicode` | 拦截 `.env` / 私钥文件与零宽、双向 Unicode 控制符 | 无 |
 | `no-hardcoded-ansi` | 扫描非 `src/style.blood`、非 `*_tests.blood` 的 Blood 源码，禁止裸写 `\u{1b}[`、真实 ESC 或 `paint` 硬编码 SGR 色码 | `src/style.blood` 与 `*_tests.blood` |
+| `human-docs-isolation` | 禁止同一 PR 同时修改人读文档（`README.md`、`LICENSE`）与代码/agent 文档；`--staged` 校验暂存区及相对 `origin/main`（回退 `main`）的分支并集，`--base <ref>` 校验 `<ref>...HEAD`，`--no-renames` 覆盖 rename/delete 跨界 | 无 |
 
 ## .githooks/pre-commit 与 just setup-hooks
 
 - `just setup-hooks` 执行 `git config core.hooksPath .githooks`。
-- `.githooks/pre-commit` 只运行秒级检查：先执行 `python3 scripts/repo-lint.py --staged`；暂存包含 `src/*.blood` 时再执行 `blood check --all-errors`；暂存涉及 `src/` 或 `.ael/` 时执行 `ael check --strict`。
+- `.githooks/pre-commit` 只运行秒级检查：先执行 `python3 scripts/repo-lint.py --staged`（含暂存区与功能分支相对 `origin/main`（回退 `main`）的并集检查，拆分 commit 也会在第二个 commit 前被拦截）；暂存包含 `src/*.blood` 时再执行 `blood check --all-errors`；暂存涉及 `src/` 或 `.ael/` 时执行 `ael check --strict`。
+- `.github/workflows/ci.yml` 在 `pull_request` 事件下检出 PR head 提交并执行 `python3 scripts/repo-lint.py --base "${{ github.event.pull_request.base.sha }}"`，拦截任何跨界 PR。
 - 禁止用 `--no-verify` 或 `-n` 绕过钩子；完整校验由 `just check` 与 CI 兜底。
 
 ## scripts/agent-guard.py
