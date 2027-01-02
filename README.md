@@ -355,11 +355,11 @@ Version fast path (no disk or config I/O):
 
 ```bash
 $ skill-manager -v
-skill-manager 0.13.1
+skill-manager 0.14.0
 $ skill-manager -V
-skill-manager 0.13.1
+skill-manager 0.14.0
 $ skill-manager --version
-skill-manager 0.13.1
+skill-manager 0.14.0
 ```
 
 ## Global skills
