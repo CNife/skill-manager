@@ -36,7 +36,7 @@ description: 仓库机械守卫检查项、Git Hooks 与 Agent 前置拦截规�
 
 - `just setup-hooks` 执行 `git config core.hooksPath .githooks`。
 - `.githooks/pre-commit` 只运行秒级检查：先执行 `python3 scripts/repo-lint.py --staged`（含暂存区与功能分支相对 `origin/main`（回退 `main`）的并集检查，拆分 commit 也会在第二个 commit 前被拦截）；暂存包含 `src/*.blood` 时再执行 `blood check --all-errors`；暂存涉及 `src/` 或 `.ael/` 时执行 `ael check --strict`。
-- `.github/workflows/ci.yml` 在 `pull_request` 事件下执行 `python3 scripts/repo-lint.py --base "${{ github.event.pull_request.base.sha }}"`，拦截任何跨界 PR。
+- `.github/workflows/ci.yml` 在 `pull_request` 事件下检出 PR head 提交并执行 `python3 scripts/repo-lint.py --base "${{ github.event.pull_request.base.sha }}"`，拦截任何跨界 PR。
 - 禁止用 `--no-verify` 或 `-n` 绕过钩子；完整校验由 `just check` 与 CI 兜底。
 
 ## scripts/agent-guard.py
