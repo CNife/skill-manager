@@ -16,6 +16,7 @@ AGENTS_LIMITS = {
     "src/AGENTS.md": 80,
     "REVIEW.md": 60,
 }
+HUMAN_DOC_PATHS = {"README.md", "LICENSE"}
 DOCS_MAX_LINES = 500
 REQUIRED_AGENTS_INDEX = [
     "GLOSSARY.md",
@@ -85,6 +86,51 @@ def repo_files(staged: bool) -> list[str]:
 def staged_changed_files() -> list[str]:
     raw = git_output("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
     return sorted(p for p in raw.split("\0") if p)
+
+
+def staged_paths_with_deletes() -> list[str]:
+    raw = git_output("diff", "--cached", "--name-only", "--no-renames", "-z")
+    return sorted(p for p in raw.split("\0") if p)
+
+
+def ref_exists(ref: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        capture_output=True,
+    )
+    return result.returncode == 0
+
+
+def current_feature_branch() -> str | None:
+    result = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--abbrev-ref", "HEAD"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    branch = result.stdout.strip()
+    if not branch or branch in {"HEAD", "main"}:
+        return None
+    return branch
+
+
+def default_base_ref() -> str | None:
+    for ref in ("origin/main", "main"):
+        if ref_exists(ref):
+            return ref
+    return None
+
+
+def range_changed_paths(base: str) -> list[str]:
+    raw = git_output("diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD")
+    return sorted(p for p in raw.split("\0") if p)
+
+
+def split_human_docs(paths: list[str]) -> tuple[list[str], list[str]]:
+    human = sorted(p for p in paths if p in HUMAN_DOC_PATHS)
+    other = sorted(p for p in paths if p not in HUMAN_DOC_PATHS)
+    return human, other
 
 
 def staged_added_lines(path: str) -> list[tuple[int, str]]:
@@ -529,12 +575,92 @@ def check_secret_and_unicode(
         )
 
 
+def check_human_docs_isolation(
+    staged: bool,
+    base: str | None,
+    violations: list[tuple[str, int, str, str, str]],
+) -> None:
+    reported: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+
+    def inspect(scope: str, paths: list[str], fix: str) -> None:
+        human, other = split_human_docs(paths)
+        if not human or not other:
+            return
+        key = (tuple(human), tuple(other))
+        if key in reported:
+            return
+        reported.append(key)
+        add_violation(
+            violations,
+            human[0],
+            1,
+            "human-docs-isolation",
+            f"{scope} 同时包含人读文档 {', '.join(human)} 与非人读文档 {', '.join(other)}；禁止在同一 PR 修改",
+            fix,
+        )
+
+    if base is not None:
+        range_paths = range_changed_paths(base)
+        human, _ = split_human_docs(range_paths)
+        files = " ".join(human) or "README.md"
+        inspect(
+            f"{base}...HEAD",
+            range_paths,
+            f"拆成两个独立 PR：git checkout {base} -- {files} && git commit --amend --no-edit",
+        )
+        return
+
+    if staged:
+        staged_paths = staged_paths_with_deletes()
+        staged_human, _ = split_human_docs(staged_paths)
+        staged_files = " ".join(staged_human) or "README.md"
+        inspect(
+            "暂存区",
+            staged_paths,
+            f"拆成两个独立 PR：git restore --staged {staged_files} 后先提交代码/agent 文档，人读文档另开 PR",
+        )
+        if current_feature_branch() is None:
+            return
+        branch_base = default_base_ref()
+        if branch_base is None:
+            return
+        union = sorted(set(range_changed_paths(branch_base)) | set(staged_paths))
+        human, _ = split_human_docs(union)
+        files = " ".join(human) or "README.md"
+        inspect(
+            f"{branch_base}...HEAD 与暂存区并集",
+            union,
+            f"拆成两个独立 PR：未提交的人读文档执行 git restore --staged {files}；已提交的执行 git checkout {branch_base} -- {files} && git commit --amend --no-edit",
+        )
+        return
+
+    if current_feature_branch() is None:
+        return
+    branch_base = default_base_ref()
+    if branch_base is None:
+        return
+    range_paths = range_changed_paths(branch_base)
+    human, _ = split_human_docs(range_paths)
+    files = " ".join(human) or "README.md"
+    inspect(
+        f"{branch_base}...HEAD",
+        range_paths,
+        f"拆成两个独立 PR：git checkout {branch_base} -- {files} && git commit --amend --no-edit",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Repository mechanical guards")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--staged",
         action="store_true",
         help="Validate staged changes plus repository structural invariants",
+    )
+    mode.add_argument(
+        "--base",
+        metavar="REF",
+        help="Reject PR changes under REF...HEAD that mix human docs with code/agent docs",
     )
     args = parser.parse_args()
 
@@ -554,6 +680,7 @@ def main() -> int:
     check_no_compat_markers(line_scope, args.staged, violations)
     check_no_hardcoded_ansi(line_scope, args.staged, violations)
     check_secret_and_unicode(files, line_scope, args.staged, violations)
+    check_human_docs_isolation(args.staged, args.base, violations)
 
     if violations:
         for path, line, rule, message, fix in violations:

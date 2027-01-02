@@ -58,3 +58,4 @@ description: 验证取证契约、目录测试路由与修 Bug 先证伪流程
 - 运行受影响目录对应的定向测试与验证技能配方。
 - 涉及真实远端行为时运行 `sync-github-live` 或 `source-github-live`，记录 `--mode github` 的实测输出。
 - 运行 `python3 scripts/repo-lint.py`，确保机械守卫零告警。
+- 运行 `python3 scripts/repo-lint.py --base origin/main`，确认人读文档（`README.md`、`LICENSE`）未与代码/agent 文档混在同一 PR。
